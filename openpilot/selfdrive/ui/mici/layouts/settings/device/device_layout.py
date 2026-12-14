@@ -1,3 +1,4 @@
+import math
 import os
 import raylib_nb as rl
 from collections.abc import Callable
@@ -97,6 +98,91 @@ class DeviceInfoLayoutMici(InfoLayoutMici):
   def __init__(self):
     params = Params()
     super().__init__("device ID", params.get("DongleId") or 'N/A', "serial", params.get("HardwareSerial") or 'N/A', width=380)
+
+
+def _get_calibration_params():
+  if ui_state.started and ui_state.received_since_started("extrinsicsCalibration"):
+    return ui_state.sm["extrinsicsCalibration"]
+  calib_bytes = ui_state.params.get("CalibrationParams")
+  if calib_bytes:
+    try:
+      return messaging.log_from_bytes(calib_bytes, log.Event).extrinsicsCalibration
+    except Exception:
+      cloudlog.exception("invalid CalibrationParams")
+  return None
+
+
+def _cal_status_label(status) -> str:
+  name = str(status)
+  return "calibrating" if name == "recalibrating" else name
+
+
+class CalibrationInfoPage(NavScroller):
+  def __init__(self):
+    super().__init__()
+    self._status_card = InfoLayoutMici("status", "N/A", "blocks", "N/A", width=360)
+    self._angles_card = InfoLayoutMici("yaw", "N/A", "pitch", "N/A", width=400)
+    self._extra_card = InfoLayoutMici("roll", "N/A", "limits", "yaw ±4°, pitch -5°/+9°", width=420)
+    self._scroller.add_widgets([self._status_card, self._angles_card, self._extra_card])
+    self._apply(_get_calibration_params())
+
+  def _apply(self, calib):
+    if calib is None or len(calib.rpyCalib) != 3:
+      self._status_card.subtext1.set_text("not available")
+      self._status_card.subtext2.set_text("N/A")
+      self._angles_card.subtext1.set_text("N/A")
+      self._angles_card.subtext2.set_text("N/A")
+      self._extra_card.subtext1.set_text("N/A")
+      return
+
+    roll, pitch, yaw = (math.degrees(v) for v in calib.rpyCalib)
+    status = _cal_status_label(calib.calStatus)
+    yaw_dir = "left" if yaw >= 0 else "right"
+    pitch_dir = "down" if pitch >= 0 else "up"
+    self._status_card.subtext1.set_text(f"{status} ({calib.calPerc}%)")
+    self._status_card.subtext2.set_text(f"{calib.validBlocks} blocks (cycle {calib.calCycle})")
+    self._angles_card.subtext1.set_text(f"{yaw:+.2f}° ({abs(yaw):.1f}° {yaw_dir})")
+    self._angles_card.subtext2.set_text(f"{pitch:+.2f}° ({abs(pitch):.1f}° {pitch_dir})")
+    self._extra_card.subtext1.set_text(f"{roll:+.2f}°")
+
+  def show_event(self):
+    super().show_event()
+    self._apply(_get_calibration_params())
+
+  def _update_state(self):
+    super()._update_state()
+    if ui_state.started and ui_state.sm.updated["extrinsicsCalibration"]:
+      self._apply(ui_state.sm["extrinsicsCalibration"])
+
+
+class CalibrationInfoButton(BigButton):
+  def __init__(self):
+    super().__init__(
+      "calibration",
+      "not available",
+      gui_app.texture("icons_mici/settings/device/info.png", 64, 64),
+      description="Live mount calibration angles (yaw, pitch, roll) and status. Mount within ±4° yaw and -5° up / +9° down pitch. Tap for details.",
+    )
+    self.set_click_callback(lambda: gui_app.push_widget(CalibrationInfoPage()))
+    self.refresh()
+
+  def _apply(self, calib):
+    if calib is None or len(calib.rpyCalib) != 3:
+      self.set_value("not available")
+      return
+    _, pitch, yaw = (math.degrees(v) for v in calib.rpyCalib)
+    status = _cal_status_label(calib.calStatus)
+    yaw_dir = "L" if yaw >= 0 else "R"
+    pitch_dir = "D" if pitch >= 0 else "U"
+    self.set_value(f"{status} ({calib.calPerc}%)\nY {abs(yaw):.1f}°{yaw_dir}  P {abs(pitch):.1f}°{pitch_dir}")
+
+  def refresh(self):
+    self._apply(_get_calibration_params())
+
+  def _update_state(self):
+    super()._update_state()
+    if ui_state.started and ui_state.sm.updated["extrinsicsCalibration"]:
+      self._apply(ui_state.sm["extrinsicsCalibration"])
 
 
 def _get_live_torque_params():
@@ -228,6 +314,7 @@ class DeviceLayoutMici(NavScroller):
 
     self._fcc_dialog: MiciFccModal | None = None
     self._pairing_button = PairBigButton()
+    self._calib_info_btn = CalibrationInfoButton()
     self._torque_info_btn = TorqueInfoButton()
     self._pending_pairing_grow_animation = False
 
@@ -249,6 +336,7 @@ class DeviceLayoutMici(NavScroller):
         params.remove("LiveTorqueParameters")
         params.remove("LiveParametersV2")
         params.remove("LiveDelay")
+        self._calib_info_btn.refresh()
         self._torque_info_btn.refresh()
 
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),
@@ -293,6 +381,7 @@ class DeviceLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       DeviceInfoLayoutMici(),
+      self._calib_info_btn,
       self._torque_info_btn,
       self._pairing_button,
       self._metric_toggle,
@@ -332,6 +421,7 @@ class DeviceLayoutMici(NavScroller):
     super().show_event()
     self._update_toggles()
     ui_state.prime_state.start_onroad_fetch_window()
+    self._calib_info_btn.refresh()
     self._torque_info_btn.refresh()
     if not ui_state.prime_state.is_paired():
       self.set_shown_callback(self._pairing_button.trigger_grow_animation)
