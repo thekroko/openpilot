@@ -64,7 +64,7 @@ def _make_cc_sp(send_button=SendButtonState.none, v_target=50):
 
 
 def _decode_es_distance(can_data):
-  parser = CANParser("subaru_global_2017_generated", [], 0)
+  parser = CANParser("subaru_global_2017_generated", [("ES_Distance", 20)], 0)
   parser.update([(0, [(can_data.address, can_data.dat, can_data.src)])])
   return parser.vl["ES_Distance"]
 

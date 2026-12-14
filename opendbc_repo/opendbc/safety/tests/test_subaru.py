@@ -163,7 +163,7 @@ class TestSubaruGen1TorqueIcbmSafety(TestSubaruGen1TorqueStockLongitudinalSafety
     self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS)))
 
     # Receive live EyeSight ES_Distance on Bus 2
-    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, Cruise_Throttle=2900)))
+    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, COUNTER=1, Cruise_Throttle=2900)))
 
     # Unmodified passthrough allowed whether controls_allowed is True or False
     for allowed in (False, True):
@@ -201,7 +201,7 @@ class TestSubaruGen1TorqueIcbmSafety(TestSubaruGen1TorqueStockLongitudinalSafety
         self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Resume=1, **{field: bad_val})))
 
     # 2-slot RX ring absorbs 100 Hz <-> 20 Hz scheduling jitter without allowing unseen values
-    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, Cruise_Throttle=2910)))
+    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, COUNTER=2, Cruise_Throttle=2910)))
     self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
     self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
     self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2905, Cruise_Resume=1)))
