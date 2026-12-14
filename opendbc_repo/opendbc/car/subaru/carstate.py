@@ -19,6 +19,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
+    self.es_distance_seen = False
+    self.cruise_set_speed_cluster = 0
+    self.prev_cruise_buttons = {
+      "Cruise_Resume": False,
+      "Cruise_Set": False,
+      "Cruise_Cancel": False,
+    }
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
@@ -101,7 +108,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.cruiseState.enabled = cp_cruise.vl["CruiseControl"]["Cruise_Activated"] != 0
       ret.cruiseState.available = cp_cruise.vl["CruiseControl"]["Cruise_On"] != 0
-    ret.cruiseState.speed = cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"] * CV.KPH_TO_MS
+    if not self.CP_SP.pcmCruiseSpeed and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
+      cruise_status_speed = int(cp.vl["Cruise_Status"]["Cruise_Set_Speed"])
+      set_speed_cluster = cruise_status_speed if cruise_status_speed > 0 else int(cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"])
+    else:
+      set_speed_cluster = int(cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"])
+    self.cruise_set_speed_cluster = set_speed_cluster
+    ret.cruiseState.speed = set_speed_cluster * CV.KPH_TO_MS
 
     if (self.CP.flags & SubaruFlags.PREGLOBAL and cp.vl["Dash_State2"]["UNITS"] == 1) or \
        (not (self.CP.flags & SubaruFlags.PREGLOBAL) and cp.vl["Dashlights"]["UNITS"] == 1):
@@ -138,6 +151,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     if not (self.CP.flags & SubaruFlags.HYBRID):
       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
+      if len(cp_es_distance.vl_all["ES_Distance"]["COUNTER"]) > 0:
+        self.es_distance_seen = True
 
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
@@ -145,6 +160,21 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     MadsCarState.update_mads(self, ret, can_parsers)
     SnGCarState.update_sng(self, ret, can_parsers)
+
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      button_map = (
+        ("Cruise_Resume", structs.CarState.ButtonEvent.Type.accelCruise),
+        ("Cruise_Set", structs.CarState.ButtonEvent.Type.decelCruise),
+        ("Cruise_Cancel", structs.CarState.ButtonEvent.Type.cancel),
+      )
+      cruise_btn_events = []
+      for sig, btn_type in button_map:
+        cur_pressed = bool(self.es_distance_msg.get(sig, 0))
+        if cur_pressed != self.prev_cruise_buttons[sig]:
+          cruise_btn_events.append(structs.CarState.ButtonEvent(pressed=cur_pressed, type=btn_type))
+          self.prev_cruise_buttons[sig] = cur_pressed
+      if cruise_btn_events:
+        ret.buttonEvents = [*ret.buttonEvents, *cruise_btn_events]
 
     return ret, ret_sp
 

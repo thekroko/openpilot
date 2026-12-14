@@ -47,6 +47,9 @@
 #define SUBARU_COMMON_TX_MSGS(alt_bus) \
   {MSG_SUBARU_ES_Distance, (alt_bus), 8, .check_relay = false}, \
 
+#define SUBARU_ICBM_TX_MSGS \
+  {MSG_SUBARU_ES_Distance, SUBARU_MAIN_BUS, 8, .check_relay = true}, \
+
 #define SUBARU_STOP_AND_GO_TX_MSGS \
   {MSG_SUBARU_Throttle,          SUBARU_CAM_BUS,  8, .check_relay = true}, \
   {MSG_SUBARU_Brake_Pedal,       SUBARU_CAM_BUS,  8, .check_relay = true}, \
@@ -58,6 +61,9 @@
   {.msg = {{MSG_SUBARU_Brake_Status,    (alt_bus),       8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_CruiseControl,   (alt_bus),       8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_LKAS_State,   SUBARU_CAM_BUS,  8, 10U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+
+#define SUBARU_ICBM_RX_CHECKS \
+  {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 static uint32_t subaru_get_checksum(const CANPacket_t *msg) {
   return (uint8_t)msg->data[0];
@@ -86,8 +92,16 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, MSG_SUBARU_ES_LKAS_State, SUBARU_CAM_BUS)) {
     int lkas_hud = (msg->data[2] & 0x0CU) >> 2U;
-    if (lkas_hud >= 1) {
-      safety.mads_button_press = MADS_BUTTON_PRESSED;
+    safety.mads_button_press = (lkas_hud >= 1) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
+  }
+
+  if (safety_setup.subaru_icbm && msg_matches(msg, MSG_SUBARU_ES_Distance, SUBARU_CAM_BUS)) {
+    safety.subaru_es_distance_idx = (safety.subaru_es_distance_idx + 1U) & 1U;
+    for (uint32_t i = 0U; i < 8U; i++) {
+      safety.subaru_es_distance_data[safety.subaru_es_distance_idx][i] = msg->data[i];
+    }
+    if (safety.subaru_es_distance_count < 2U) {
+      safety.subaru_es_distance_count++;
     }
   }
 
@@ -149,9 +163,45 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
     bool cruise_cancel = GET_BIT(msg, 56U);
 
-    // If openpilot is not controlling long, only allow ES_Distance for cruise cancel requests,
-    // (when Cruise_Cancel is true, and Cruise_Throttle is inactive)
-    violation = (cruise_throttle != (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) || !cruise_cancel;
+    // If openpilot is not controlling long, only allow ES_Distance for cruise cancel requests
+    // (when Cruise_Cancel is true, and Cruise_Throttle is inactive), or under ICBM strict
+    // non-button passthrough from Bus 2 ES_Distance with Cruise_Set/Cruise_Resume button edits.
+    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel;
+
+    if (safety_setup.subaru_icbm) {
+      bool unmodified_passthrough = false;
+      bool valid_icbm_btn = false;
+      uint8_t tx_btns = msg->data[7] & 0x07U;
+
+      // Match against the latest or immediately preceding Bus 2 ES_Distance frame (2-slot ring
+      // absorbs 100 Hz <-> 20 Hz scheduling jitter without allowing any forged non-button signal).
+      for (uint8_t slot = 0U; slot < safety.subaru_es_distance_count; slot++) {
+        uint8_t idx = (safety.subaru_es_distance_idx + 2U - slot) & 1U;
+        const uint8_t *rx_data = safety.subaru_es_distance_data[idx];
+        bool passthrough_match =
+          ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+          (msg->data[2] == rx_data[2]) &&
+          (msg->data[3] == rx_data[3]) &&
+          (msg->data[4] == rx_data[4]) &&
+          (msg->data[5] == rx_data[5]) &&
+          (msg->data[6] == rx_data[6]) &&
+          ((msg->data[7] & 0xF8U) == (rx_data[7] & 0xF8U));
+
+        if (passthrough_match) {
+          uint8_t rx_btns = rx_data[7] & 0x07U;
+          if (tx_btns == rx_btns) {
+            unmodified_passthrough = true;
+          }
+          if (safety.controls_allowed && ((tx_btns & 0x01U) == (rx_btns & 0x01U)) && ((tx_btns & 0x06U) != 0x06U)) {
+            valid_icbm_btn = true;
+          }
+        }
+      }
+
+      violation = !(valid_cancel || unmodified_passthrough || valid_icbm_btn);
+    } else {
+      violation = !valid_cancel;
+    }
   }
 
   if (violation) {
@@ -178,6 +228,17 @@ static safety_config subaru_init(uint16_t param) {
     SUBARU_STOP_AND_GO_TX_MSGS
   };
 
+  static const CanMsg subaru_icbm_tx_msgs[] = {
+    SUBARU_BASE_TX_MSGS(SUBARU_MAIN_BUS, MSG_SUBARU_ES_LKAS)
+    SUBARU_ICBM_TX_MSGS
+  };
+
+  static const CanMsg subaru_icbm_stop_and_go_tx_msgs[] = {
+    SUBARU_BASE_TX_MSGS(SUBARU_MAIN_BUS, MSG_SUBARU_ES_LKAS)
+    SUBARU_ICBM_TX_MSGS
+    SUBARU_STOP_AND_GO_TX_MSGS
+  };
+
   const uint16_t SUBARU_PARAM_GEN2 = 1;
 
   safety_setup.subaru_gen2 = GET_FLAG(param, SUBARU_PARAM_GEN2);
@@ -193,6 +254,13 @@ static safety_config subaru_init(uint16_t param) {
       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS)
     };
     ret = BUILD_SAFETY_CFG(subaru_gen2_rx_checks, SUBARU_GEN2_TX_MSGS);
+  } else if (safety_setup.subaru_icbm) {
+    static const RxCheck subaru_icbm_rx_checks[] = {
+      SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
+      SUBARU_ICBM_RX_CHECKS
+    };
+    ret = safety_setup.subaru_stop_and_go ? BUILD_SAFETY_CFG(subaru_icbm_rx_checks, subaru_icbm_stop_and_go_tx_msgs) : \
+                               BUILD_SAFETY_CFG(subaru_icbm_rx_checks, subaru_icbm_tx_msgs);
   } else {
     static const RxCheck subaru_rx_checks[] = {
       SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
