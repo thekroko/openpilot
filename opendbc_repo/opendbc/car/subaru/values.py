@@ -127,7 +127,7 @@ class CAR(Platforms):
   # Global platform
   SUBARU_ASCENT = SubaruPlatformConfig(
     [SubaruCarDocs("Subaru Ascent 2019-21", "All")],
-    CarSpecs(wheelbase=2.89, steerRatio=13.5),
+    CarSpecs(wheelbase=2.89, steerRatio=16.5),
   )
   SUBARU_OUTBACK = SubaruGen2PlatformConfig(
     [SubaruCarDocs("Subaru Outback 2020-22", "All", car_parts=CarParts.common([CarHarness.subaru_b]))],
