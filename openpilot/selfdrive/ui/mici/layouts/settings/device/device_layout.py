@@ -160,11 +160,16 @@ class DeviceLayoutMici(NavScroller):
 
     def reset_calibration_callback():
       params = ui_state.params
-      params.remove("CalibrationParams")
-      params.remove("LiveTorqueParameters")
-      params.remove("LiveParametersV2")
-      params.remove("LiveDelay")
-      params.put_bool("OnroadCycleRequested", True, block=True)
+      if ui_state.started:
+        # Restart only calibrationd/locationd/torqued/paramsd/lagd in manager.py so card/pandad
+        # keep transmitting CAN (avoids Subaru EPS ~270 ms ES_LKAS timeout during an onroad cycle).
+        with open("/var/tmp/reset_calibration_requested", "wb"):
+          pass
+      else:
+        params.remove("CalibrationParams")
+        params.remove("LiveTorqueParameters")
+        params.remove("LiveParametersV2")
+        params.remove("LiveDelay")
 
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),
                                                       reset_calibration_callback,
