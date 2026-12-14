@@ -10,6 +10,27 @@ from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import In
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
 
+class SpeedLimitModeToggle(BigMultiParamToggle):
+  def __init__(self):
+    super().__init__(
+      "speed limit",
+      "SpeedLimitMode",
+      ["off", "info", "warning"],
+      description="Show the map speed limit at the top of the driving screen.\n" +
+                  "Info displays the sign; Warning highlights the limit red when speeding.\n" +
+                  "Synced with sunnylink Speed Limit Assist Mode.",
+    )
+
+  def _load_value(self):
+    val = self._params.get(self._param, return_default=True)
+    idx = max(0, min(int(val or 0), len(self._options) - 1))
+    self.set_value(self._options[idx])
+
+  def _handle_mouse_release(self, mouse_pos):
+    super()._handle_mouse_release(mouse_pos)
+    ui_state.update_params()
+
+
 class DrivingLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
@@ -19,6 +40,7 @@ class DrivingLayoutMici(NavScroller):
                                                                "Aggressive follows closer, with firmer gas and braking.\n" +
                                                                "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
                                                                "Use the steering wheel distance button on supported cars.")
+    self._speed_limit_toggle = SpeedLimitModeToggle()
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -33,6 +55,7 @@ class DrivingLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      self._speed_limit_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -70,6 +93,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
+    self._speed_limit_toggle._load_value()
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
