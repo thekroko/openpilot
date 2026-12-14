@@ -104,11 +104,16 @@ class DeviceLayout(Widget):
       if ui_state.engaged or result != DialogResult.CONFIRM:
         return
 
-      self._params.remove("CalibrationParams")
-      self._params.remove("LiveTorqueParameters")
-      self._params.remove("LiveParametersV2")
-      self._params.remove("LiveDelay")
-      self._params.put_bool("OnroadCycleRequested", True, block=True)
+      if ui_state.started:
+        # Restart only calibrationd/locationd/torqued/paramsd/lagd in manager.py so card/pandad
+        # keep transmitting CAN (avoids Subaru EPS ~270 ms ES_LKAS timeout during an onroad cycle).
+        with open("/var/tmp/reset_calibration_requested", "wb"):
+          pass
+      else:
+        self._params.remove("CalibrationParams")
+        self._params.remove("LiveTorqueParameters")
+        self._params.remove("LiveParametersV2")
+        self._params.remove("LiveDelay")
       self._update_calib_description()
 
     dialog = ConfirmDialog(tr("Are you sure you want to reset calibration?"), tr("Reset"), callback=reset_calibration)
