@@ -3,8 +3,10 @@ import raylib_nb as rl
 from collections.abc import Callable
 from typing import Union
 
+from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.mici.layouts.settings.device.prime import PrimeScroller
 from openpilot.system.ui.widgets.scroller import NavRawScrollPanel, NavScroller
@@ -97,6 +99,82 @@ class DeviceInfoLayoutMici(InfoLayoutMici):
     super().__init__("device ID", params.get("DongleId") or 'N/A', "serial", params.get("HardwareSerial") or 'N/A', width=380)
 
 
+def _get_live_torque_params():
+  if ui_state.started and ui_state.received_since_started("lateralTorqueParameters"):
+    return ui_state.sm["lateralTorqueParameters"]
+  torque_bytes = ui_state.params.get("LiveTorqueParameters")
+  if torque_bytes:
+    try:
+      return messaging.log_from_bytes(torque_bytes, log.Event).lateralTorqueParameters
+    except Exception:
+      cloudlog.exception("invalid LiveTorqueParameters")
+  return None
+
+
+class TorqueInfoPage(NavScroller):
+  def __init__(self):
+    super().__init__()
+    self._status_card = InfoLayoutMici("status", "N/A", "samples", "N/A", width=340)
+    self._factor_card = InfoLayoutMici("latAccelFactor", "N/A", "friction", "N/A", width=420)
+    self._offset_card = InfoLayoutMici("latAccelOffset", "N/A", "useParams", "N/A", width=420)
+    self._scroller.add_widgets([self._status_card, self._factor_card, self._offset_card])
+    self._apply(_get_live_torque_params())
+
+  def _apply(self, ltp):
+    if ltp is None:
+      self._status_card.subtext1.set_text("not available")
+      self._status_card.subtext2.set_text("N/A")
+      self._factor_card.subtext1.set_text("N/A")
+      self._factor_card.subtext2.set_text("N/A")
+      self._offset_card.subtext1.set_text("N/A")
+      self._offset_card.subtext2.set_text("N/A")
+      return
+
+    status = "valid" if ltp.valid else "invalid"
+    self._status_card.subtext1.set_text(f"{status} ({ltp.calPerc}%)")
+    self._status_card.subtext2.set_text(f"{int(ltp.totalBucketPoints)} pts")
+    self._factor_card.subtext1.set_text(f"{ltp.latAccelFactorFiltered:.3f} (raw {ltp.latAccelFactorRaw:.3f})")
+    self._factor_card.subtext2.set_text(f"{ltp.frictionCoefficientFiltered:.3f} (raw {ltp.frictionCoefficientRaw:.3f})")
+    self._offset_card.subtext1.set_text(f"{ltp.latAccelOffsetFiltered:+.3f} (raw {ltp.latAccelOffsetRaw:+.3f})")
+    self._offset_card.subtext2.set_text("yes" if ltp.useParams else "no")
+
+  def show_event(self):
+    super().show_event()
+    self._apply(_get_live_torque_params())
+
+  def _update_state(self):
+    super()._update_state()
+    if ui_state.started and ui_state.sm.updated["lateralTorqueParameters"]:
+      self._apply(ui_state.sm["lateralTorqueParameters"])
+
+
+class TorqueInfoButton(BigButton):
+  def __init__(self):
+    super().__init__(
+      "torque",
+      "not available",
+      gui_app.texture("icons_mici/settings/device/info.png", 64, 64),
+      description="Live learned torque parameters (latAccelFactor, friction, offset) and whether live tuning is valid. Tap for full raw and filtered values.",
+    )
+    self.set_click_callback(lambda: gui_app.push_widget(TorqueInfoPage()))
+    self.refresh()
+
+  def _apply(self, ltp):
+    if ltp is None:
+      self.set_value("not available")
+      return
+    status = "valid" if ltp.valid else "invalid"
+    self.set_value(f"{status} ({ltp.calPerc}%)\nLAF {ltp.latAccelFactorFiltered:.2f}, F {ltp.frictionCoefficientFiltered:.2f}")
+
+  def refresh(self):
+    self._apply(_get_live_torque_params())
+
+  def _update_state(self):
+    super()._update_state()
+    if ui_state.started and ui_state.sm.updated["lateralTorqueParameters"]:
+      self._apply(ui_state.sm["lateralTorqueParameters"])
+
+
 class PairBigButton(BigButton):
   def __init__(self):
     self._commacare_badge = gui_app.texture("icons_mici/settings/device/commacare.png", 27, 32)
@@ -150,6 +228,7 @@ class DeviceLayoutMici(NavScroller):
 
     self._fcc_dialog: MiciFccModal | None = None
     self._pairing_button = PairBigButton()
+    self._torque_info_btn = TorqueInfoButton()
     self._pending_pairing_grow_animation = False
 
     def power_off_callback():
@@ -170,6 +249,7 @@ class DeviceLayoutMici(NavScroller):
         params.remove("LiveTorqueParameters")
         params.remove("LiveParametersV2")
         params.remove("LiveDelay")
+        self._torque_info_btn.refresh()
 
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),
                                                       reset_calibration_callback,
@@ -213,6 +293,7 @@ class DeviceLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       DeviceInfoLayoutMici(),
+      self._torque_info_btn,
       self._pairing_button,
       self._metric_toggle,
       record_front,
@@ -251,6 +332,7 @@ class DeviceLayoutMici(NavScroller):
     super().show_event()
     self._update_toggles()
     ui_state.prime_state.start_onroad_fetch_window()
+    self._torque_info_btn.refresh()
     if not ui_state.prime_state.is_paired():
       self.set_shown_callback(self._pairing_button.trigger_grow_animation)
 
