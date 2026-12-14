@@ -1,0 +1,174 @@
+name: Build Panda H7 & Run Subaru Safety Tests
+
+on:
+  push:
+    branches: [my-staging]
+    paths:
+      - "opendbc_repo/opendbc/safety/**"
+      - "panda/board/**"
+      - ".github/workflows/build_panda.yml"
+  workflow_dispatch:
+    inputs:
+      commit_binary:
+        description: "Commit rebuilt panda_h7.bin.signed back to branch"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test deps & comma ARM GCC toolchain
+        run: |
+          python -m pip install --upgrade pip
+          pip install cffi numpy pycapnp pytest comma-deps-gcc-arm-none-eabi
+
+      - name: Run Subaru Panda safety tests (libsafety + UBSan)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/opendbc_repo
+        run: |
+          pytest -v opendbc_repo/opendbc/safety/tests/test_subaru.py opendbc_repo/opendbc/safety/tests/test_subaru_preglobal.py
+
+      - name: Build & sign panda_h7.bin.signed
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, os, pathlib, shutil, struct, subprocess, sys, zlib
+
+          root = pathlib.Path.cwd()
+          panda = root / "panda"
+          opendbc_inc = root / "opendbc_repo"
+          build_dir = root / "_panda_build"
+          build_dir.mkdir(exist_ok=True)
+
+          # Locate arm-none-eabi-gcc from comma-deps-gcc-arm-none-eabi or PATH
+          gcc = shutil.which("arm-none-eabi-gcc")
+          objcopy = shutil.which("arm-none-eabi-objcopy")
+          if not gcc:
+            import site
+            for sp in site.getsitepackages():
+              cands = list(pathlib.Path(sp).rglob("arm-none-eabi-gcc"))
+              if cands:
+                gcc = str(cands[0])
+                objcopy = str(cands[0].with_name("arm-none-eabi-objcopy"))
+                break
+          assert gcc and objcopy, "arm-none-eabi-gcc not found"
+          print("Using ARM GCC:", gcc)
+          subprocess.check_call([gcc, "--version"])
+
+          def version_hash(path: pathlib.Path) -> int:
+            raw = path.read_bytes().replace(b"\r", b"")
+            return int.from_bytes(hashlib.sha256(raw).digest()[:4], "little")
+
+          hh = version_hash(panda / "board/health.h")
+          ch = version_hash(opendbc_inc / "opendbc/safety/can.h")
+          try:
+            git_rev = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], text=True).strip()
+          except Exception:
+            git_rev = "unknown"
+          git_ver = f"DEV-{git_rev}-DEBUG"
+          print(f"GITVERSION={git_ver} HEALTH=0x{hh:08X} CAN=0x{ch:08X}")
+
+          flags = [
+            "-mcpu=cortex-m7", "-mhard-float", "-DSTM32H7", "-DSTM32H725xx",
+            "-mfpu=fpv5-d16",
+            "-DALLOW_DEBUG",
+            f'-DGITVERSION="{git_ver}"',
+            f"-DHEALTH_PACKET_VERSION=0x{hh:08X}U",
+            f"-DCAN_PACKET_VERSION_HASH=0x{ch:08X}U",
+            "-Wall", "-Wextra", "-Wstrict-prototypes", "-Werror",
+            "-mlittle-endian", "-mthumb", "-nostdlib", "-fno-builtin",
+            "-std=gnu11", "-fmax-errors=1",
+            f"-T{panda / 'board/stm32h7/stm32h7x5_flash.ld'}",
+            "-fsingle-precision-constant", "-fdata-sections", "-Os", "-g",
+            f"-I{panda}", f"-I{panda / 'board/stm32h7/inc'}", f"-I{opendbc_inc}",
+          ]
+
+          startup_o = build_dir / "startup.o"
+          selftest_o = build_dir / "self_test.o"
+          main_elf = build_dir / "main.elf"
+          main_bin = build_dir / "main.bin"
+          signed_bin = build_dir / "panda_h7.bin.signed"
+
+          subprocess.check_call([gcc, *flags, "-c", str(panda / "board/stm32h7/startup_stm32h7x5xx.s"), "-o", str(startup_o)])
+          subprocess.check_call([gcc, *flags, "-c", str(panda / "board/stm32h7/self_test.s"), "-o", str(selftest_o)])
+          subprocess.check_call([
+            gcc, "-Wl,--section-start,.isr_vector=0x8020000", *flags,
+            str(startup_o), str(selftest_o), str(panda / "board/main.c"),
+            "-o", str(main_elf),
+          ])
+          subprocess.check_call([objcopy, "-O", "binary", str(main_elf), str(main_bin)])
+
+          env = os.environ.copy()
+          env["SETLEN"] = "1"
+          subprocess.check_call([
+            sys.executable, str(panda / "board/crypto/sign.py"),
+            str(main_bin), str(signed_bin), str(panda / "board/crypto/certs/debug"),
+          ], env=env)
+
+          # Verify signed binary structure & RSA signature against debug.pub + compare with stock binary
+          def verify_signed(path: pathlib.Path, label: str):
+            dat = path.read_bytes()
+            length = struct.unpack("<I", dat[:4])[0]
+            assert length + 128 == len(dat), f"{label}: length mismatch {length}+128 != {len(dat)}"
+            body = dat[:length]
+            sig = dat[length:]
+            crc_stored, vers_tag, vers_num = struct.unpack("<I4sI", body[-12:])
+            crc_calc = zlib.crc32(body[:-12]) & 0xFFFFFFFF
+            assert crc_stored == crc_calc, f"{label}: CRC32 mismatch"
+            assert vers_tag == b"VERS" and vers_num >= 2, f"{label}: bad VERS {vers_tag} {vers_num}"
+
+            # Verify RSA-1024 PKCS#1 v1.5 SHA-1 signature against debug.pub
+            pub_raw = base64.b64decode((panda / "board/crypto/certs/debug.pub").read_text().split()[1])
+            parts = []
+            buf = pub_raw
+            for _ in range(3):
+              ln = int.from_bytes(buf[:4], "big")
+              parts.append(buf[4:4 + ln])
+              buf = buf[4 + ln:]
+            e = int.from_bytes(parts[1], "big")
+            n = int.from_bytes(parts[2], "big")
+            digest = hashlib.sha1(body[4:]).digest()
+            expected = b"\x00\x01" + b"\xff" * 0x69 + b"\x00" + digest
+            recovered = pow(int.from_bytes(sig, "big"), e, n).to_bytes(128, "big")
+            assert recovered == expected, f"{label}: RSA debug.pub signature verification FAILED"
+            print(f"[OK] {label}: {len(dat)} bytes, len={length}, CRC32=0x{crc_calc:08X}, VERS={vers_num}, debug.pub RSA verified!")
+
+          verify_signed(panda / "board/obj/panda_h7.bin.signed", "stock panda_h7.bin.signed")
+          verify_signed(signed_bin, "built panda_h7.bin.signed")
+
+          (build_dir / "version").write_text(git_ver)
+          PY
+
+      - name: Upload built panda_h7.bin.signed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: panda_h7_firmware
+          path: |
+            _panda_build/panda_h7.bin.signed
+            _panda_build/version
+
+      - name: Commit rebuilt panda_h7.bin.signed (when requested)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_binary }}
+        run: |
+          cp _panda_build/panda_h7.bin.signed panda/board/obj/panda_h7.bin.signed
+          cp _panda_build/version panda/board/obj/version
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add panda/board/obj/panda_h7.bin.signed panda/board/obj/version
+          if ! git diff --cached --quiet; then
+            git commit -m "panda: rebuild panda_h7.bin.signed via CI"
+            git push
+          else
+            echo "No changes to panda_h7.bin.signed"
+          fi
