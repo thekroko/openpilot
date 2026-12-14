@@ -87,6 +87,21 @@ class TestSubaruSafetyBase(common.CarSafetyTest):
             self._rx(self._lkas_button_msg(False, mads_button_press))
             self.assertEqual(enable_mads and mads_button_press in range(1, 4),
                              self.safety.get_controls_allowed_lateral())
+
+  def test_mads_button_reenable_after_disengage(self):
+    # Verify lkas_hud=0 resets mads_button_press to NOT_PRESSED so a subsequent 0->1 re-enables MADS
+    self.safety.set_mads_params(True, False, False)
+    self._rx(self._lkas_button_msg(False, 1))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    # Simulate disengage (e.g. Gear not D heartbeat mismatch clearing controls_allowed_lateral)
+    self.safety.set_controls_allowed_lateral(False)
+    self._rx(self._lkas_button_msg(False, 0))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    # Pressing LKAS button again (0 -> 1) must produce a rising edge and re-enable lateral controls
+    self._rx(self._lkas_button_msg(False, 1))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
 class TestSubaruStockLongitudinalSafetyBase(TestSubaruSafetyBase):
   def _cancel_msg(self, cancel, cruise_throttle=0):
     values = {"Cruise_Cancel": cancel, "Cruise_Throttle": cruise_throttle}
@@ -117,6 +132,89 @@ class TestSubaruGen1TorqueStopAndGoSafety(TestSubaruGen1TorqueStockLongitudinalS
   TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [[SubaruMsg.Throttle, SUBARU_CAM_BUS], [SubaruMsg.Brake_Pedal, SUBARU_CAM_BUS]]
   RELAY_MALFUNCTION_ADDRS = {**TestSubaruSafetyBase.RELAY_MALFUNCTION_ADDRS, SUBARU_CAM_BUS: (SubaruMsg.Throttle, SubaruMsg.Brake_Pedal)}
   FWD_BLACKLISTED_ADDRS = {**fwd_blacklisted_addr(), SUBARU_MAIN_BUS: [SubaruMsg.Throttle, SubaruMsg.Brake_Pedal]}
+
+
+class TestSubaruGen1TorqueIcbmSafety(TestSubaruGen1TorqueStockLongitudinalSafety):
+  _safety_param_sp = SubaruSafetyFlagsSP.ICBM
+
+  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Distance, SubaruMsg.ES_DashStatus,
+                                               SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment)}
+  FWD_BLACKLISTED_ADDRS = {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Distance, SubaruMsg.ES_DashStatus,
+                                            SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment]}
+
+  def _es_distance_msg(self, bus=SUBARU_MAIN_BUS, **overrides):
+    values = {
+      "Cruise_Throttle": 2900,
+      "Cruise_Brake_Active": 0,
+      "Cruise_Fault": 0,
+      "Cruise_EPB": 0,
+      "Close_Distance": 2.0,
+      "Cruise_Cancel": 0,
+      "Cruise_Set": 0,
+      "Cruise_Resume": 0,
+      "Signal6": 0,
+    }
+    values.update(overrides)
+    return self.packer.make_can_msg_safety("ES_Distance", bus, values)
+
+  def test_icbm_es_distance_passthrough_and_buttons(self):
+    # Before any Bus 2 ES_Distance RX, non-cancel TX must be blocked
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS)))
+
+    # Receive live EyeSight ES_Distance on Bus 2
+    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, Cruise_Throttle=2900)))
+
+    # Unmodified passthrough allowed whether controls_allowed is True or False
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900)))
+
+    # Button injection blocked when controls_allowed is False
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1)))
+
+    # Button injection allowed when controls_allowed is True and non-button bytes match Bus 2
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
+    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1)))
+
+    # Simultaneous Set + Resume must be blocked
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1, Cruise_Resume=1)))
+
+    # Modifying Cruise_Cancel with active throttle must be blocked
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Cancel=1)))
+
+    # Any unauthorized edit to throttle, brake_active, fault, EPB, distance, or Signal6 must be blocked
+    for field, bad_val in [
+      ("Cruise_Throttle", 2901),
+      ("Cruise_Throttle", 2899),
+      ("Cruise_Brake_Active", 1),
+      ("Cruise_Fault", 1),
+      ("Cruise_EPB", 1),
+      ("Close_Distance", 3.0),
+      ("Signal6", 1),
+    ]:
+      with self.subTest(field=field, bad_val=bad_val):
+        self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, **{field: bad_val})))
+        self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Resume=1, **{field: bad_val})))
+
+    # 2-slot RX ring absorbs 100 Hz <-> 20 Hz scheduling jitter without allowing unseen values
+    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, Cruise_Throttle=2910)))
+    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
+    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2905, Cruise_Resume=1)))
+
+
+class TestSubaruGen1TorqueIcbmStopAndGoSafety(TestSubaruGen1TorqueIcbmSafety):
+  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO
+
+  TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [[SubaruMsg.Throttle, SUBARU_CAM_BUS], [SubaruMsg.Brake_Pedal, SUBARU_CAM_BUS]]
+  RELAY_MALFUNCTION_ADDRS = {**TestSubaruGen1TorqueIcbmSafety.RELAY_MALFUNCTION_ADDRS,
+                             SUBARU_CAM_BUS: (SubaruMsg.Throttle, SubaruMsg.Brake_Pedal)}
+  FWD_BLACKLISTED_ADDRS = {**TestSubaruGen1TorqueIcbmSafety.FWD_BLACKLISTED_ADDRS,
+                           SUBARU_MAIN_BUS: [SubaruMsg.Throttle, SubaruMsg.Brake_Pedal]}
 
 
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):

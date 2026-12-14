@@ -10,6 +10,7 @@ from enum import IntFlag
 
 class SubaruSafetyFlagsSP:
   STOP_AND_GO = 1
+  ICBM = 2
 
 
 class SubaruFlagsSP(IntFlag):

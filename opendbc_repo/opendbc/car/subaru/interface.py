@@ -110,6 +110,9 @@ class CarInterface(CarInterfaceBase):
     if not stock_cp.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID):
       stock_cp.autoResumeSng = True
 
+    if not stock_cp.openpilotLongitudinalControl and not (stock_cp.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID | SubaruFlags.LKAS_ANGLE)):
+      ret.intelligentCruiseButtonManagementAvailable = True
+
     return ret
 
   @staticmethod

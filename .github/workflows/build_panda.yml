@@ -5,6 +5,8 @@ on:
     branches: [my-staging]
     paths:
       - "opendbc_repo/opendbc/safety/**"
+      - "opendbc_repo/opendbc/car/subaru/**"
+      - "opendbc_repo/opendbc/sunnypilot/car/subaru/**"
       - "panda/board/**"
       - ".github/workflows/build_panda.yml"
   workflow_dispatch:
@@ -34,11 +36,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install cffi numpy pycapnp pytest comma-deps-gcc-arm-none-eabi
 
-      - name: Run Subaru Panda safety tests (libsafety + UBSan)
+      - name: Run Subaru Panda safety & ICBM tests (libsafety + UBSan)
         env:
           PYTHONPATH: ${{ github.workspace }}/opendbc_repo
         run: |
-          pytest -v opendbc_repo/opendbc/safety/tests/test_subaru.py opendbc_repo/opendbc/safety/tests/test_subaru_preglobal.py
+          pytest -v opendbc_repo/opendbc/safety/tests/test_subaru.py opendbc_repo/opendbc/safety/tests/test_subaru_preglobal.py opendbc_repo/opendbc/car/subaru/tests/test_icbm.py
 
       - name: Build & sign panda_h7.bin.signed
         run: |
