@@ -101,7 +101,7 @@ class CarInterface(CarInterfaceBase):
       if candidate == CAR.SUBARU_ASCENT:
         ret.longitudinalActuatorDelay = 0.5
         ret.longitudinalTuning.kiBP = [0., 5., 35.]
-        ret.longitudinalTuning.kiV = [0.35, 0.25, 0.15]
+        ret.longitudinalTuning.kiV = [0.45, 0.30, 0.15]
 
     return ret
 
