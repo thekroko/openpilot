@@ -52,9 +52,10 @@ class CarControllerParams:
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
   # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
-  ASCENT_V_BP = [0.0, 5.0, 12.5, 17.5, 22.5, 32.5]
-  ASCENT_THROTTLE_CRUISE_V = [1818, 1950, 2250, 2850, 3040, 3350]
-  ASCENT_RPM_CRUISE_V = [700, 950, 1200, 1580, 1765, 2360]
+  # Pitch-free steady-speed medians across 20,989 active factory EyeSight frames (0..78 mph)
+  ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 32.5]
+  ASCENT_THROTTLE_CRUISE_V = [1818, 2000, 2285, 2585, 2860, 3065, 3550]
+  ASCENT_RPM_CRUISE_V = [700, 950, 1205, 1300, 1540, 1785, 2450]
 
   ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
   ASCENT_THROTTLE_GAIN_V = [900.0, 1100.0, 1300.0, 1500.0]
@@ -64,9 +65,11 @@ class CarControllerParams:
   ASCENT_THROTTLE_MAX_BP = [15.0, 30.0]
   ASCENT_THROTTLE_MAX_V = [3550, 4900]
 
-  ASCENT_ENGINE_BRAKE_ACCEL = -0.35
-  ASCENT_BRAKE_LOOKUP_BP = [-3.5, ASCENT_ENGINE_BRAKE_ACCEL]
-  ASCENT_BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
+  # Speed-dependent engine-brake handoff: crisp hydraulic braking at low speed (CVT creep),
+  # smooth engine-brake coasting up to -0.25 m/s^2 at highway speeds.
+  ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0]
+  ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25]
+  ASCENT_STANDSTILL_MIN_BRAKE = 200
 
 
 class SubaruSafetyFlags(IntFlag):

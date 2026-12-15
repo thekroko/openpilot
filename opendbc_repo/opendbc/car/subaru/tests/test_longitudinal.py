@@ -160,11 +160,16 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertLessEqual(vl_low["ES_Distance"]["Cruise_Throttle"], 3550)
 
   def test_engine_brake_to_hydraulic_brake_and_standstill_hold(self):
-    # Light coasting: engine braking only (no hydraulic brake yet)
-    vl_coast = self._step_long(_make_cc(long_active=True, accel=-0.2), _make_cs(v_ego=22.5))
+    # Highway light coasting: engine braking only (no hydraulic brake yet)
+    vl_coast = self._step_long(_make_cc(long_active=True, accel=-0.15), _make_cs(v_ego=22.5))
     self.assertGreater(vl_coast["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
-    self.assertLess(vl_coast["ES_Distance"]["Cruise_Throttle"], 3040)
+    self.assertLess(vl_coast["ES_Distance"]["Cruise_Throttle"], 3000)
     self.assertEqual(vl_coast["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Low-speed gentle braking (3 m/s, -0.2 m/s^2): hydraulic brake engages promptly to overcome CVT creep
+    vl_low_brk = self._step_long(_make_cc(long_active=True, accel=-0.2), _make_cs(v_ego=3.0))
+    self.assertEqual(vl_low_brk["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertGreater(vl_low_brk["ES_Brake"]["Brake_Pressure"], 0)
 
     # Moderate braking: throttle drops to 808, hydraulic brake and brake lights active, AEB zeroed
     vl_brk = self._step_long(_make_cc(long_active=True, accel=-1.5), _make_cs(v_ego=20.0))
@@ -175,16 +180,26 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Brake"]["AEB_Status"], 0)
     self.assertEqual(vl_brk["ES_Status"]["Brake_Lights"], 1)
+    self.assertEqual(vl_brk["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
 
-    # Full stop hold: Cruise_Hold engaged, firm brake pressure, throttle at 808
+    # Stopping before standstill: immediate hydraulic brake with zero coasting deadzone
+    vl_stopping = self._step_long(
+      _make_cc(long_active=True, accel=-0.2, long_state=LongCtrlState.stopping),
+      _make_cs(v_ego=1.0, standstill=False),
+    )
+    self.assertEqual(vl_stopping["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertGreater(vl_stopping["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(vl_stopping["ES_Status"]["Cruise_Hold"], 0)
+
+    # Full stop hold: enforces minimum holding brake pressure even before stopAccel finishes ramping
     vl_hold = self._step_long(
-      _make_cc(long_active=True, accel=-2.0, long_state=LongCtrlState.stopping),
+      _make_cc(long_active=True, accel=-0.3, long_state=LongCtrlState.stopping),
       _make_cs(v_ego=0.0, standstill=True),
     )
     self.assertEqual(vl_hold["ES_Status"]["Cruise_Hold"], 1)
     self.assertEqual(vl_hold["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
-    self.assertGreater(vl_hold["ES_Brake"]["Brake_Pressure"], 250)
+    self.assertGreaterEqual(vl_hold["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
 
   def test_cancel_clears_brake_active_and_sets_inactive_throttle(self):
     vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), _make_cs(v_ego=20.0))
