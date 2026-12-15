@@ -347,6 +347,39 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x222222222, ES_Brake=1)))
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x333333333, ES_Brake=0)))
 
+  def test_stock_aeb_passthrough_safety(self):
+    def make_es_brake(bus, bp=1500, aeb=8, cba=1, cbl=1, ca=0):
+      return self.packer.make_can_msg_safety("ES_Brake", bus, {
+        "Brake_Pressure": bp, "AEB_Status": aeb, "Cruise_Brake_Active": cba,
+        "Cruise_Brake_Lights": cbl, "Cruise_Activated": ca,
+      })
+
+    # Forged AEB blocked before Bus 2 EyeSight sends it
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8)))
+      self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=200, aeb=8)))
+
+    # Receive genuine Bus 2 EyeSight AEB frame (even above max_brake=800)
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+
+    # Verbatim passthrough allowed whether controls_allowed is False or True
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+
+    # Tampering with Brake_Pressure, AEB_Status, or flags during AEB must be blocked
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1501, aeb=8, cba=1, cbl=1, ca=0)))
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1499, aeb=8, cba=1, cbl=1, ca=0)))
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=7, cba=1, cbl=1, ca=0)))
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=0, cbl=1, ca=0)))
+
+    # Once Bus 2 clears AEB_Status=0 for 2 frames (ring evicted), AEB TX is blocked again
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=0, aeb=0, cba=0, cbl=0, ca=0)))
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=0, aeb=0, cba=0, cbl=0, ca=0)))
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+
 
 class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
   # Even if ICBM/Stop-and-Go SP flags are passed alongside LONG, Panda forces longitudinal-only mode

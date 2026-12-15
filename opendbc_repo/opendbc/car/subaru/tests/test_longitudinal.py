@@ -25,6 +25,7 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
     standstill=standstill,
     steeringTorque=0.0,
     steeringRateDeg=0.0,
+    carFaultedNonCritical=False,
     cruiseState=SimpleNamespace(enabled=True, available=True, speed=set_speed_cluster / 2.23694),
   )
   return SimpleNamespace(
@@ -45,7 +46,7 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
     },
     es_brake_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Brake_Pressure": 0,
-      "AEB_Status": 8, "Cruise_Brake_Lights": 0, "Cruise_Brake_Fault": 1,
+      "AEB_Status": 0, "Cruise_Brake_Lights": 0, "Cruise_Brake_Fault": 1,
       "Cruise_Brake_Active": 0, "Cruise_Activated": 0, "Signal3": 0,
     },
     es_status_msg={
@@ -235,8 +236,33 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
   def test_dashstatus_preserves_cluster_set_speed_on_eyesight_zero(self):
     vl = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=25.0, set_speed_cluster=65))
     self.assertEqual(vl["ES_DashStatus"]["Cruise_Set_Speed"], 65)
-    self.assertEqual(vl["ES_DashStatus"]["PCB_Off"], 1)
+    self.assertEqual(vl["ES_DashStatus"]["PCB_Off"], 0)  # EyeSight healthy -> factory AEB preserved
     self.assertEqual(vl["ES_DashStatus"]["Cruise_Fault"], 0)
+
+    # If EyeSight faults, dash faithfully shows PCB_Off=1
+    cs_flt = _make_cs(v_ego=25.0, set_speed_cluster=65)
+    cs_flt.out.carFaultedNonCritical = True
+    vl_flt = self._step_long(_make_cc(long_active=True, accel=0.0), cs_flt)
+    self.assertEqual(vl_flt["ES_DashStatus"]["PCB_Off"], 1)
+
+  def test_stock_aeb_passthrough_overrides_openpilot_and_cuts_throttle(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    cs = _make_cs(v_ego=20.0)
+    cs.es_brake_msg.update({"AEB_Status": 8, "Brake_Pressure": 1500, "Cruise_Brake_Active": 1, "Cruise_Brake_Lights": 1})
+    cs.brake_status_msg["ES_Brake"] = 1
+    ctrl.frame = 0
+    _, can_sends = ctrl.update(_make_cc(long_active=True, accel=1.0), SimpleNamespace(), cs, 0)
+    vl = _decode_sends(can_sends)
+    self.assertEqual(vl["ES_Brake"]["AEB_Status"], 8)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 1500)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertEqual(vl["ES_DashStatus"]["Brake_Lights"], 1)
+    # Bus 2 0x13c passes real VDC ES_Brake=1 during AEB
+    cam_msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.camera]
+    parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50)], CanBus.camera)
+    parser.update([(0, cam_msgs)])
+    self.assertEqual(parser.vl["Brake_Status"]["ES_Brake"], 1)
 
   def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])

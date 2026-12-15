@@ -73,6 +73,9 @@
 #define SUBARU_ICBM_RX_CHECKS \
   {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
+#define SUBARU_LONG_RX_CHECKS \
+  {.msg = {{MSG_SUBARU_ES_Brake,        SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+
 static uint32_t subaru_get_checksum(const CANPacket_t *msg) {
   return (uint8_t)msg->data[0];
 }
@@ -110,6 +113,16 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
     }
     if (safety.subaru_es_distance_count < 2U) {
       safety.subaru_es_distance_count++;
+    }
+  }
+
+  if (safety_setup.subaru_longitudinal && msg_matches(msg, MSG_SUBARU_ES_Brake, SUBARU_CAM_BUS)) {
+    safety.subaru_es_brake_idx = (safety.subaru_es_brake_idx + 1U) & 1U;
+    for (uint32_t i = 0U; i < 8U; i++) {
+      safety.subaru_es_brake_data[safety.subaru_es_brake_idx][i] = msg->data[i];
+    }
+    if (safety.subaru_es_brake_count < 2U) {
+      safety.subaru_es_brake_count++;
     }
   }
 
@@ -240,10 +253,31 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     uint32_t aeb_status = msg->data[4] & 0x0FU;
     bool cruise_brake_active = GET_BIT(msg, 38U);
 
+    // Allow verbatim Bus 2 EyeSight AEB passthrough (even above max_brake or when disengaged)
+    bool stock_aeb_passthrough = false;
+    if (aeb_status != 0U) {
+      for (uint8_t slot = 0U; slot < safety.subaru_es_brake_count; slot++) {
+        uint8_t idx = (safety.subaru_es_brake_idx + 2U - slot) & 1U;
+        const uint8_t *rx_data = safety.subaru_es_brake_data[idx];
+        bool aeb_match =
+          ((rx_data[4] & 0x0FU) != 0U) &&
+          ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+          (msg->data[2] == rx_data[2]) &&
+          (msg->data[3] == rx_data[3]) &&
+          (msg->data[4] == rx_data[4]) &&
+          (msg->data[5] == rx_data[5]) &&
+          (msg->data[6] == rx_data[6]) &&
+          (msg->data[7] == rx_data[7]);
+        if (aeb_match) {
+          stock_aeb_passthrough = true;
+        }
+      }
+    }
+
     bool brake_violation = longitudinal_brake_checks((int)brake_pressure, SUBARU_LONG_LIMITS);
     bool aeb_violation = aeb_status != 0U;
     bool active_violation = !get_longitudinal_allowed() && cruise_brake_active;
-    violation = brake_violation || aeb_violation || active_violation;
+    violation = !stock_aeb_passthrough && (brake_violation || aeb_violation || active_violation);
   }
 
   // check es_status rpm and hold limits when openpilot longitudinal is enabled
@@ -342,6 +376,7 @@ static safety_config subaru_init(uint16_t param) {
   } else if (safety_setup.subaru_longitudinal) {
     static const RxCheck subaru_long_rx_checks[] = {
       SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
+      SUBARU_LONG_RX_CHECKS
     };
     ret = BUILD_SAFETY_CFG(subaru_long_rx_checks, subaru_long_tx_msgs);
   } else if (safety_setup.subaru_icbm) {
