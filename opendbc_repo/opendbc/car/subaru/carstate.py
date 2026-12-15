@@ -8,6 +8,7 @@ from opendbc.car import CanSignalRateCalculator
 
 from opendbc.sunnypilot.car.subaru.mads import MadsCarState
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarState
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 
 
 class CarState(CarStateBase, MadsCarState, SnGCarState):
@@ -139,7 +140,7 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.steerFaultTemporary = cp.vl["Steering_Torque"]["Steer_Warning"] == 1
       ret.cruiseState.nonAdaptive = cp_cam.vl["ES_DashStatus"]["Conventional_Cruise"] == 1
-      ret.cruiseState.standstill = False if self.CP.openpilotLongitudinalControl else (cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3)
+      ret.cruiseState.standstill = False if (self.CP.openpilotLongitudinalControl or (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG)) else (cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3)
       ret.stockFcw = (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 1) or \
                      (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 2)
 

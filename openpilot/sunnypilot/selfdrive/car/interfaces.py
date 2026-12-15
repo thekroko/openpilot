@@ -8,11 +8,12 @@ from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
-from opendbc.sunnypilot.car.subaru.values_ext import SubaruSafetyFlagsSP
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP, SubaruSafetyFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import set_speed_limit_assist_availability
+from openpilot.sunnypilot.system.user_defaults import SUBARU_HYBRID_STOP_SIGN_KEY, get_subpilot_pref
 
 from openpilot.sunnypilot.sunnylink.statsd import STATSLOGSP
 
@@ -56,6 +57,11 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
     CP_SP.pcmCruiseSpeed = False
     if CP.brand == "subaru":
       CP_SP.safetyParam |= SubaruSafetyFlagsSP.ICBM
+      if CP.carFingerprint == "SUBARU_ASCENT" and get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True):
+        CP_SP.flags |= SubaruFlagsSP.HYBRID_LONG.value
+        CP_SP.flags &= ~(SubaruFlagsSP.STOP_AND_GO.value | SubaruFlagsSP.STOP_AND_GO_MANUAL_PARKING_BRAKE.value)
+        CP_SP.safetyParam |= SubaruSafetyFlagsSP.HYBRID_LONG
+        CP_SP.safetyParam &= ~SubaruSafetyFlagsSP.STOP_AND_GO
 
 
 def _initialize_torque_lateral_control(CI: CarInterfaceBase, CP: structs.CarParams, enforce_torque: bool, nnlc_enabled: bool) -> None:

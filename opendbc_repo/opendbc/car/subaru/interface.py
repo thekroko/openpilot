@@ -98,10 +98,11 @@ class CarInterface(CarInterfaceBase):
 
     if ret.openpilotLongitudinalControl:
       ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LONG.value
-      if candidate == CAR.SUBARU_ASCENT:
-        ret.longitudinalActuatorDelay = 0.5
-        ret.longitudinalTuning.kiBP = [0., 5., 35.]
-        ret.longitudinalTuning.kiV = [0.45, 0.30, 0.15]
+
+    if candidate == CAR.SUBARU_ASCENT:
+      ret.longitudinalActuatorDelay = 0.5
+      ret.longitudinalTuning.kiBP = [0., 5., 35.]
+      ret.longitudinalTuning.kiV = [0.45, 0.30, 0.15]
 
     return ret
 

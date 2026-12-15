@@ -1,0 +1,187 @@
+"""Hybrid ICBM + conditional stop-sign/red-light longitudinal override for Subaru Global Gen 1 (Ascent).
+
+Stays in verbatim EyeSight + ICBM passthrough for normal driving (preserving factory EyeSight ACC,
+uphill torque, lead-car following, and AEB/FCW/RAB), and temporarily overrides ES_Brake / ES_Distance /
+ES_Status only when approaching a stop sign or red light with no lead car on non-highway roads,
+then bumplessly blends back to EyeSight + ICBM.
+"""
+from enum import IntEnum
+import numpy as np
+
+from opendbc.car import structs
+from opendbc.car.subaru import subarucan
+from opendbc.car.subaru.values import CarControllerParams, SubaruFlags
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
+
+
+class HybridState(IntEnum):
+  PASSTHROUGH = 0
+  OVERRIDE = 1
+  BLENDING_OUT = 2
+
+
+# Entry/exit thresholds (20 Hz ticks)
+HYBRID_MAX_ENTRY_SPEED_MS = 16.5   # ~37 mph: residential/local stop-sign roads, never highway
+HYBRID_ENTRY_ACCEL = -0.65         # m/s^2 e2e braking threshold when EyeSight is not braking
+HYBRID_ENTRY_CONFIRM_TICKS = 4     # 200 ms debounce at 20 Hz
+HYBRID_RELEASE_ACCEL = -0.15       # m/s^2 no longer braking
+HYBRID_RELEASE_CONFIRM_TICKS = 20  # 1.0 s clear launch before blending back to EyeSight
+HYBRID_RELEASE_MIN_SPEED_MS = 5.0  # ~11 mph minimum speed before handback
+HYBRID_BLEND_TICKS = 30            # 1.5 s bumpless blend ramp
+HYBRID_BLEND_MAX_TICKS = 60        # 3.0 s ceiling waiting for EyeSight throttle unwind
+
+
+def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standstill: bool) -> tuple[int, int, int, bool]:
+  """Compute empirically calibrated Subaru Ascent (throttle, rpm, brake, cruise_hold)."""
+  thr_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_THROTTLE_CRUISE_V))
+  rpm_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_RPM_CRUISE_V))
+  thr_max = int(round(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_MAX_BP, CarControllerParams.ASCENT_THROTTLE_MAX_V)))
+  cruise_hold = False
+
+  if long_state == LongCtrlState.stopping:
+    apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
+    apply_rpm = CarControllerParams.RPM_INACTIVE
+    apply_brake = int(round(np.interp(accel, [-3.5, 0.0],
+                                      [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
+    if standstill:
+      apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
+      cruise_hold = True
+  elif accel >= 0.0:
+    thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
+    apply_throttle = int(round(thr_cruise + accel * thr_gain))
+    apply_rpm = int(round(rpm_cruise + accel * CarControllerParams.ASCENT_RPM_GAIN))
+    apply_brake = CarControllerParams.BRAKE_MIN
+  else:
+    eb_accel = float(np.interp(v_ego, CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_BP,
+                               CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_V))
+    apply_throttle = int(round(np.interp(accel, [eb_accel, 0.0],
+                                         [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
+    apply_rpm = int(round(np.interp(accel, [eb_accel, 0.0],
+                                    [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
+    apply_brake = int(round(np.interp(accel, [-3.5, eb_accel],
+                                      [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
+
+  cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
+  cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
+  cruise_brake = int(np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.ASCENT_BRAKE_MAX))
+  return cruise_throttle, cruise_rpm, cruise_brake, cruise_hold
+
+
+class SubaruHybridLongController:
+  def __init__(self, CP, CP_SP):
+    self.CP = CP
+    self.CP_SP = CP_SP
+    self.hybrid_state = HybridState.PASSTHROUGH
+    self._entry_ticks = 0
+    self._release_ticks = 0
+    self._blend_ticks = 0
+
+  @property
+  def hybrid_enabled(self) -> bool:
+    return bool(
+      not self.CP.openpilotLongitudinalControl
+      and not self.CP_SP.pcmCruiseSpeed
+      and (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG)
+      and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID | SubaruFlags.DISABLE_EYESIGHT))
+    )
+
+  def _reset_hybrid(self):
+    self.hybrid_state = HybridState.PASSTHROUGH
+    self._entry_ticks = 0
+    self._release_ticks = 0
+    self._blend_ticks = 0
+
+  def update_hybrid(self, CC, CC_SP, CS, packer, frame: int, pcm_cancel_cmd: bool, icbm_update_fn):
+    can_sends = []
+    if not self.hybrid_enabled:
+      return can_sends
+
+    stock_aeb_active = int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+
+    # 50 Hz: Bus 0 -> Bus 2 Brake_Status mirror (mask ES_Brake only while overriding, genuine VDC otherwise)
+    if frame % 2 == 0 and CS.brake_status_seen:
+      if self.hybrid_state != HybridState.PASSTHROUGH and not stock_aeb_active:
+        es_brake_to_cam = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+      else:
+        es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0))
+      can_sends.append(subarucan.create_brake_status(packer, frame // 2, CS.brake_status_msg, es_brake_to_cam))
+
+    if frame % 5 != 0 or not CS.es_distance_seen:
+      return can_sends
+
+    # Always yield immediately to factory EyeSight AEB, disengage, gas override, or cancel
+    if stock_aeb_active or not CC.longActive or pcm_cancel_cmd:
+      self._reset_hybrid()
+      can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, False, False, 0))
+      can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, False, False, 0))
+      can_sends.extend(icbm_update_fn(CS, CC_SP, packer, frame, pcm_cancel_cmd))
+      return can_sends
+
+    v_ego = float(CS.out.vEgo)
+    accel = float(CC.actuators.accel)
+    long_state = CC.actuators.longControlState
+    no_lead = (not CC.hudControl.leadVisible) and (not bool(CS.es_distance_msg.get("Car_Follow", 0)))
+    es_braking = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+    wants_stop = (long_state == LongCtrlState.stopping) or (accel < HYBRID_ENTRY_ACCEL and not es_braking)
+
+    if self.hybrid_state == HybridState.PASSTHROUGH:
+      if no_lead and v_ego < HYBRID_MAX_ENTRY_SPEED_MS and wants_stop:
+        self._entry_ticks += 1
+        if self._entry_ticks >= HYBRID_ENTRY_CONFIRM_TICKS:
+          self.hybrid_state = HybridState.OVERRIDE
+          self._entry_ticks = 0
+          self._release_ticks = 0
+      else:
+        self._entry_ticks = 0
+
+    if self.hybrid_state == HybridState.PASSTHROUGH:
+      can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, False, False, 0))
+      can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, False, False, 0))
+      can_sends.extend(icbm_update_fn(CS, CC_SP, packer, frame, pcm_cancel_cmd))
+      return can_sends
+
+    op_thr, op_rpm, op_brk, op_hold = compute_ascent_longitudinal(v_ego, accel, long_state, CS.out.standstill)
+
+    if self.hybrid_state == HybridState.OVERRIDE:
+      if long_state != LongCtrlState.stopping and accel >= HYBRID_RELEASE_ACCEL and op_brk == 0:
+        self._release_ticks += 1
+        if self._release_ticks >= HYBRID_RELEASE_CONFIRM_TICKS and v_ego >= HYBRID_RELEASE_MIN_SPEED_MS:
+          self.hybrid_state = HybridState.BLENDING_OUT
+          self._blend_ticks = 0
+      else:
+        self._release_ticks = 0
+
+      cmd_thr, cmd_rpm, cmd_brk, cmd_hold = op_thr, op_rpm, op_brk, op_hold
+    else:  # HybridState.BLENDING_OUT
+      if long_state == LongCtrlState.stopping or accel < -0.50:
+        self.hybrid_state = HybridState.OVERRIDE
+        self._release_ticks = 0
+        cmd_thr, cmd_rpm, cmd_brk, cmd_hold = op_thr, op_rpm, op_brk, op_hold
+      else:
+        self._blend_ticks += 1
+        thr_max = int(round(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_MAX_BP, CarControllerParams.ASCENT_THROTTLE_MAX_V)))
+        es_thr = int(CS.es_distance_msg.get("Cruise_Throttle", CarControllerParams.THROTTLE_INACTIVE))
+        es_rpm = int(CS.es_status_msg.get("Cruise_RPM", CarControllerParams.RPM_INACTIVE))
+        alpha = min(1.0, self._blend_ticks / float(HYBRID_BLEND_TICKS))
+        target_thr = int(np.clip(es_thr, CarControllerParams.THROTTLE_MIN, thr_max))
+        target_rpm = int(np.clip(es_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
+        cmd_thr = int(np.clip(round((1.0 - alpha) * op_thr + alpha * target_thr), CarControllerParams.THROTTLE_MIN, thr_max))
+        cmd_rpm = int(np.clip(round((1.0 - alpha) * op_rpm + alpha * target_rpm), CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
+        cmd_brk = 0
+        cmd_hold = False
+
+        if self._blend_ticks >= HYBRID_BLEND_TICKS and (es_thr <= thr_max + 200 or self._blend_ticks >= HYBRID_BLEND_MAX_TICKS):
+          self._reset_hybrid()
+          can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, False, False, 0))
+          can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, False, False, 0))
+          can_sends.extend(icbm_update_fn(CS, CC_SP, packer, frame, pcm_cancel_cmd))
+          return can_sends
+
+    can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, True, True, cmd_rpm,
+                                                cmd_brk >= 70, cmd_hold))
+    can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk))
+    can_sends.append(subarucan.create_es_distance(packer, frame // 5, CS.es_distance_msg, 0, False,
+                                                  True, cmd_brk > 0, cmd_thr))
+    return can_sends
