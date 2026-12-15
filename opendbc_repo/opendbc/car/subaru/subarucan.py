@@ -184,6 +184,8 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
     values["Brake_Lights"] = int(brake_lights)
     if values["Cruise_Set_Speed"] == 0 and cruise_set_speed > 0:
       values["Cruise_Set_Speed"] = cruise_set_speed
+  elif brake_lights:
+    values["Brake_Lights"] = 1
 
   # Filter stock LKAS disabled and Keep hands on steering wheel OFF alerts
   if values["LKAS_State_Msg"] in (2, 3):

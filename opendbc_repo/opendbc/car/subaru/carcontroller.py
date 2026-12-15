@@ -115,20 +115,6 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
         cruise_rpm = CarControllerParams.RPM_INACTIVE
 
-      if self.frame % 10 == 0:
-        pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
-                       CS.es_dashstatus_msg.get("PCB_Off", 0))
-        can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
-                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
-                                                        CS.cruise_set_speed_cluster, (cruise_brake >= 70) or stock_aeb_active, pcb_off))
-
-        can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
-                                                        hud_control.leftLaneVisible, hud_control.rightLaneVisible,
-                                                        hud_control.leftLaneDepart, hud_control.rightLaneDepart))
-
-        if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
-          can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))
-
       if self.CP.openpilotLongitudinalControl:
         if self.frame % 2 == 0 and CS.brake_status_seen and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
           # During live AEB pass genuine Bus 0 VDC ES_Brake feedback; otherwise mirror EyeSight's own request
@@ -158,6 +144,21 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
             bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
             can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
 
+      if self.frame % 10 == 0:
+        pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
+                       CS.es_dashstatus_msg.get("PCB_Off", 0))
+        dash_brake_lights = (cruise_brake >= 70) or stock_aeb_active if self.CP.openpilotLongitudinalControl else self.hybrid_braking
+        can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
+                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
+                                                        CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off))
+
+        can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
+                                                        hud_control.leftLaneVisible, hud_control.rightLaneVisible,
+                                                        hud_control.leftLaneDepart, hud_control.rightLaneDepart))
+
+        if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
+          can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))
+
       if self.CP.flags & SubaruFlags.DISABLE_EYESIGHT:
         # Tester present (keeps eyesight disabled)
         if self.frame % 100 == 0:
@@ -178,6 +179,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.p.STEER_MAX
     new_actuators.torqueOutputCan = self.apply_torque_last
+    if self.hybrid_enabled:
+      new_actuators.speed = float(int(self.hybrid_state))
 
     self.frame += 1
     return new_actuators, can_sends
