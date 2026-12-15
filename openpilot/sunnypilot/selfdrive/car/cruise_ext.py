@@ -54,6 +54,7 @@ class VCruiseHelperSP:
     self.long_increment = self.params.get("CustomAccLongPressIncrement", return_default=True)
 
     self.enable_button_timers = CRUISE_BUTTON_TIMER
+    self._subaru_driver_sync_timer = 0
 
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
@@ -90,7 +91,36 @@ class VCruiseHelperSP:
       self.v_cruise_min = V_CRUISE_MIN
       return
 
-    self.v_cruise_min = get_minimum_set_speed(is_metric)
+    min_speed = get_minimum_set_speed(is_metric)
+    self.v_cruise_min = min_speed if is_metric else round(min_speed * CV.MPH_TO_KPH, 1)
+
+  def update_subaru_icbm_driver_sync(self, CS: car.CarState, enabled: bool, button_timers: dict) -> bool:
+    """Sync v_cruise_kph to Subaru ECM during/after physical RES/SET button presses.
+
+    Subaru Global Gen 1 physical switches pass directly to the ECM with native short-tap
+    (+/-5 mph snap) and long-hold (+/-1 mph @ 750 ms) behavior, opposite of VCruiseHelper's
+    default (+/-1 short / +/-5 long). Syncing from ECM when CustomAccIncrementsEnabled is off
+    prevents ICBM from fighting manual driver speed adjustments.
+    """
+    if self.CP.brand != "subaru" or self.CP_SP.pcmCruiseSpeed or self.custom_acc_enabled or not enabled:
+      self._subaru_driver_sync_timer = 0
+      return False
+
+    for b in CS.buttonEvents:
+      if b.type.raw in button_timers:
+        if not self.update_speed_limit_assist_pre_active_confirmed(b.type.raw):
+          self._subaru_driver_sync_timer = 30  # 300 ms settle window at 100 Hz
+
+    if self._subaru_driver_sync_timer > 0 and any(button_timers.get(k, 0) > 0 for k in button_timers):
+      self._subaru_driver_sync_timer = 30
+
+    if self._subaru_driver_sync_timer > 0:
+      self._subaru_driver_sync_timer -= 1
+      if CS.cruiseState.speed > 0:
+        self.v_cruise_kph = np.clip(round(CS.cruiseState.speed * CV.MS_TO_KPH, 1), self.v_cruise_min, V_CRUISE_MAX)
+      return True
+
+    return False
 
   def update_enabled_state(self, CS: car.CarState, enabled: bool) -> bool:
     # special enabled state for non pcmCruiseSpeed, unchanged for non pcmCruise
