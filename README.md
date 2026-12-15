@@ -1,6 +1,31 @@
+# ~~sunny~~subpilot
+
+Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `0.11.x`) tailored for the **2020 Subaru Ascent (Global Gen 1, Comma 4)**. Install URL: `installer.comma.ai/thekroko/subpilot`.
+
+### Summary of Changes vs. `sunnypilot/staging`
+- **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Developer → `alpha longitudinal`*):
+  - Empirically calibrated speed-compensated throttle, CVT RPM, and hydraulic brake maps for the 4,500 lb Ascent, with speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `Brake_Pressure` max 800).
+  - Camera-bus-only `0x13c Brake_Status.ES_Brake` mirroring keeps Bus 2 EyeSight fault-free during openpilot longitudinal control.
+  - Verbatim Bus 2 EyeSight AEB passthrough in Panda + controller preserves factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy).
+- **Subaru Global Gen 1 ICBM & Hybrid Stop-Sign Mode**:
+  - Full `0x221` Intelligent Cruise Button Management (ICBM) for stock EyeSight ACC (unlocking SCC-V, SCC-M, and Speed Limit Assist) with ECM button sync for Subaru's native short/long press increments.
+  - Optional gated **Hybrid Stop-Sign ICBM** mode (*Settings → Driving → `hybrid stop-sign icbm`*, off by default): runs stock EyeSight ACC + ICBM + AEB for highway/lead driving, temporarily overrides braking/throttle for residential stop signs/red lights with bumpless handback, and displays a top-right `ES`/`OP` HUD pill plus synced cluster brake lights.
+- **Subaru Safety, MADS & Calibration Reliability**:
+  - Fixed Subaru MADS ↔ Panda lateral state-desync (`LKAS Fault` / `Cruise Fault`) in both Panda `subaru.h` and `mads.py`.
+  - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
+  - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`).
+- **Comma 4 (`mici`) UI & Personal Defaults**:
+  - Rebranded on-device title to `subpilot`.
+  - Added top-center map speed limit sign (with dedicated display toggle on device & sunnylink), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).
+  - Boot-seeded personal defaults with a *Restore My Defaults* action on device and sunnylink.
+- **Automated CI & Panda Firmware**:
+  - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and ICBM/longitudinal/hybrid controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.
+
+---
+
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
 
-## 🌞 What is sunnypilot?
+## 🌞 What is ~~sunny~~subpilot?
 [sunnypilot](https://github.com/sunnyhaibin/sunnypilot) is a fork of comma.ai's openpilot, an open source driver assistance system. sunnypilot offers the user a unique driving experience for over 300+ supported car makes and models with modified behaviors of driving assist engagements. sunnypilot complies with comma.ai's safety rules as accurately as possible.
 
 ## 💭 Join our Community Forum
