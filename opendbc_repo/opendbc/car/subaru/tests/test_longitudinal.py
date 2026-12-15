@@ -31,6 +31,11 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
     out=out,
     cruise_set_speed_cluster=set_speed_cluster,
     es_distance_seen=True,
+    brake_status_seen=True,
+    brake_status_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0x123456789,
+      "ES_Brake": 1, "Signal2": 4, "Brake": 0, "Signal3": 0,
+    },
     es_distance_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Cruise_Fault": 0,
       "Cruise_Throttle": 1818, "Signal2": 0, "Car_Follow": 0, "Low_Speed_Follow": 0,
@@ -186,6 +191,22 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     # Full emergency braking stays within Ascent Panda 800 limit (780 ceiling)
     vl_max_brk = self._step_long(_make_cc(long_active=True, accel=-3.5), _make_cs(v_ego=20.0))
     self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
+
+  def test_brake_status_mirrors_eyesight_brake_active_to_cam_bus(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    for es_active in (0, 1):
+      cs = _make_cs(v_ego=20.0)
+      cs.es_brake_msg["Cruise_Brake_Active"] = es_active
+      cs.brake_status_msg["ES_Brake"] = 1 - es_active  # opposite of EyeSight
+      ctrl.frame = 0
+      _, can_sends = ctrl.update(_make_cc(long_active=True, accel=-1.0), SimpleNamespace(), cs, 0)
+      cam_msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.camera]
+      parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50)], CanBus.camera)
+      parser.update([(0, cam_msgs)])
+      self.assertEqual(parser.vl["Brake_Status"]["ES_Brake"], es_active)
+      self.assertEqual(parser.vl["Brake_Status"]["Signal1"], 0x123456789)
+      self.assertEqual(parser.vl["Brake_Status"]["Brake"], 0)
 
     # Stopping before standstill: immediate hydraulic brake with zero coasting deadzone
     vl_stopping = self._step_long(

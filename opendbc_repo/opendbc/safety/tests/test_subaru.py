@@ -225,13 +225,20 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
   TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [
     [SubaruMsg.ES_Brake, SUBARU_MAIN_BUS],
     [SubaruMsg.ES_Status, SUBARU_MAIN_BUS],
+    [SubaruMsg.Brake_Status, SUBARU_CAM_BUS],
   ]
-  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
-                                               SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
-                                               SubaruMsg.ES_Infotainment)}
-  FWD_BLACKLISTED_ADDRS = {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
-                                            SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
-                                            SubaruMsg.ES_Infotainment]}
+  RELAY_MALFUNCTION_ADDRS = {
+    SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
+                      SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
+                      SubaruMsg.ES_Infotainment),
+    SUBARU_CAM_BUS: (SubaruMsg.Brake_Status,),
+  }
+  FWD_BLACKLISTED_ADDRS = {
+    SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
+                     SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
+                     SubaruMsg.ES_Infotainment],
+    SUBARU_MAIN_BUS: [SubaruMsg.Brake_Status],
+  }
 
   MIN_GAS = 808
   MAX_GAS = 3600  # at default speed (0 m/s); scales up to 5000 at >= 30 m/s
@@ -308,6 +315,37 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
       msg = self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
                                             {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Cancel": 1, "Cruise_Brake_Active": 0})
       self.assertTrue(self._tx(msg))
+
+  def test_brake_status_es_brake_mirror_safety(self):
+    def make_bs(bus, **overrides):
+      vals = {"Signal1": 0x123456789, "ES_Brake": 0, "Signal2": 4, "Brake": 0, "Signal3": 0}
+      vals.update(overrides)
+      return self.packer.make_can_msg_safety("Brake_Status", bus, vals)
+
+    # Blocked before any Bus 0 Brake_Status RX
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS)))
+
+    # Receive live Bus 0 Brake_Status with ES_Brake=1
+    self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, ES_Brake=1)))
+
+    # Mirroring to Bus 2 with ES_Brake=0 or ES_Brake=1 allowed regardless of controls_allowed
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=0)))
+      self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=1)))
+
+    # Modifying driver Brake pedal bit or any other field must be blocked
+    self.safety.set_controls_allowed(True)
+    for field, bad_val in [("Brake", 1), ("Signal1", 0x12345678A), ("Signal2", 3), ("Signal3", 1)]:
+      with self.subTest(field=field, bad_val=bad_val):
+        self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, **{field: bad_val})))
+
+    # 4-slot RX ring absorbs 50 Hz scheduling jitter
+    self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, Signal1=0x222222222, ES_Brake=0)))
+    self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x123456789, ES_Brake=0)))
+    self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x222222222, ES_Brake=1)))
+    self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x333333333, ES_Brake=0)))
 
 
 class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
