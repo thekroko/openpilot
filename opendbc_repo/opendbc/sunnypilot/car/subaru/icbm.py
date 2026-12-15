@@ -38,15 +38,20 @@ class PulseState(IntEnum):
 class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManagementInterfaceBase):
   def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParamsSP):
     super().__init__(CP, CP_SP)
-    self.icbm_enabled = (
-      not CP_SP.pcmCruiseSpeed
-      and not CP.openpilotLongitudinalControl
-      and not (CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
-    )
     self.pulse_state = PulseState.IDLE
     self.active_button = SendButtonState.none
     self.pulse_frames = 0
     self.cooldown_frames = 0
+
+  @property
+  def icbm_enabled(self) -> bool:
+    # Evaluated dynamically because card.py calls setup_interfaces() (which sets
+    # CP_SP.pcmCruiseSpeed = False) *after* CarController.__init__ runs inside get_car().
+    return (
+      not self.CP_SP.pcmCruiseSpeed
+      and not self.CP.openpilotLongitudinalControl
+      and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
+    )
 
   def reset_icbm(self, cooldown: bool = False) -> None:
     self.active_button = SendButtonState.none

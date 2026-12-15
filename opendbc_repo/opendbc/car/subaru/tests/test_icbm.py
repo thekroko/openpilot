@@ -197,6 +197,20 @@ class TestSubaruIcbm(unittest.TestCase):
     self.assertEqual(vl["Cruise_Throttle"], 1818)
     self.assertEqual(icbm.pulse_state, PulseState.IDLE)
 
+  def test_enabled_after_setup_interfaces_mutates_pcm_cruise_speed(self):
+    # Regression: card.py constructs CarController inside get_car() while pcmCruiseSpeed is
+    # still True, then setup_interfaces() mutates CP_SP.pcmCruiseSpeed = False afterward.
+    cp, cp_sp = _make_cp(pcm_cruise_speed=True)
+    icbm = IntelligentCruiseButtonManagementInterface(cp, cp_sp)
+    self.assertFalse(icbm.icbm_enabled)
+    self.assertEqual(icbm.update_icbm(_make_cs(), _make_cc_sp(), self.packer, 0, False), [])
+
+    cp_sp.pcmCruiseSpeed = False
+    self.assertTrue(icbm.icbm_enabled)
+    sends = icbm.update_icbm(_make_cs(throttle=2345), _make_cc_sp(), self.packer, 0, False)
+    self.assertEqual(len(sends), 1)
+    self.assertEqual(_decode_es_distance(sends[0])["Cruise_Throttle"], 2345)
+
 
 if __name__ == "__main__":
   unittest.main()
