@@ -1,11 +1,12 @@
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigToggle, BigParamControl, BigMultiParamToggle
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
+from openpilot.sunnypilot.system.user_defaults import SHOW_SPEED_LIMIT_SIGN_KEY, get_subpilot_pref, set_subpilot_pref
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -16,9 +17,8 @@ class SpeedLimitModeToggle(BigMultiParamToggle):
       "speed limit",
       "SpeedLimitMode",
       ["off", "info", "warning"],
-      description="Show the map speed limit at the top of the driving screen.\n" +
-                  "Info displays the sign; Warning highlights the limit red when speeding.\n" +
-                  "Synced with sunnylink Speed Limit Assist Mode.",
+      description="Speed Limit Assist mode (synced with sunnylink).\n" +
+                  "Warning highlights the speed limit sign red when speeding.",
     )
 
   def _load_value(self):
@@ -41,6 +41,13 @@ class DrivingLayoutMici(NavScroller):
                                                                "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
                                                                "Use the steering wheel distance button on supported cars.")
     self._speed_limit_toggle = SpeedLimitModeToggle()
+    self._speed_limit_sign_toggle = BigToggle(
+      "speed limit sign",
+      initial_state=bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)),
+      toggle_callback=self._on_speed_limit_sign_toggle,
+      description="Show or hide the map speed limit sign on the driving screen.\n" +
+                  "Independent of Speed Limit Assist Mode (synced with sunnylink Visuals).",
+    )
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -56,6 +63,7 @@ class DrivingLayoutMici(NavScroller):
       self._personality_toggle,
       self._initial_cruise_speed,
       self._speed_limit_toggle,
+      self._speed_limit_sign_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -90,10 +98,14 @@ class DrivingLayoutMici(NavScroller):
     super().show_event()
     self._update_toggles()
 
+  def _on_speed_limit_sign_toggle(self, state: bool):
+    set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, state, params=ui_state.params, bump_version=True)
+
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
     self._speed_limit_toggle._load_value()
+    self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)

@@ -37,7 +37,13 @@ from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
-from openpilot.sunnypilot.system.user_defaults import RESTORE_USER_DEFAULTS_KEY, apply_user_defaults
+from openpilot.sunnypilot.system.user_defaults import (
+  RESTORE_USER_DEFAULTS_KEY,
+  SHOW_SPEED_LIMIT_SIGN_KEY,
+  apply_user_defaults,
+  get_subpilot_pref,
+  set_subpilot_pref,
+)
 
 SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnylink.ai')
 
@@ -174,8 +180,9 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  if RESTORE_USER_DEFAULTS_KEY not in keys:
-    keys.append(RESTORE_USER_DEFAULTS_KEY)
+  for virtual_key in (RESTORE_USER_DEFAULTS_KEY, SHOW_SPEED_LIMIT_SIGN_KEY):
+    if virtual_key not in keys:
+      keys.append(virtual_key)
   return keys
 
 
@@ -222,6 +229,9 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
     for key in params_keys:
       if key == RESTORE_USER_DEFAULTS_KEY:
         value = b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key == SHOW_SPEED_LIMIT_SIGN_KEY:
+        value = b"1" if get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key in available_keys:
         value = get_param_as_byte(key)
@@ -271,6 +281,17 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
             cloudlog.warning("sunnylinkd.saveParams: ignored RestoreUserDefaults while onroad")
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.restore_defaults.exception {e}")
+      continue
+
+    if key == SHOW_SPEED_LIMIT_SIGN_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, enabled, params=params, bump_version=False)
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.show_speed_limit_sign.exception {e}")
       continue
 
     try:

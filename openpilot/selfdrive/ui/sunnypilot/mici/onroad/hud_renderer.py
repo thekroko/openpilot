@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
+from openpilot.sunnypilot.system.user_defaults import SHOW_SPEED_LIMIT_SIGN_KEY, get_subpilot_pref
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
@@ -83,7 +84,7 @@ class HudRendererSP(HudRenderer):
 
   def _draw_speed_limit(self, rect: rl.Rectangle) -> None:
     mode = ui_state.speed_limit_mode
-    enabled = mode is not None and mode != SpeedLimitMode.off
+    enabled = bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params))
     visible = enabled and self._has_speed_limit and self._can_draw_top_icons
     alpha = self._speed_limit_alpha_filter.update(1.0 if visible else 0.0)
     if alpha < 1e-2:
