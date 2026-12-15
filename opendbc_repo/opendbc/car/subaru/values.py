@@ -54,8 +54,8 @@ class CarControllerParams:
   # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
   # Refined from live 2020 Ascent EyeSight + Alpha Long drive logs (0..78 mph)
   ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 32.5]
-  ASCENT_THROTTLE_CRUISE_V = [1818, 1920, 2150, 2550, 2860, 3065, 3550]
-  ASCENT_RPM_CRUISE_V = [700, 950, 1205, 1300, 1540, 1785, 2450]
+  ASCENT_THROTTLE_CRUISE_V = [1818, 1980, 2380, 2600, 2860, 3065, 3550]
+  ASCENT_RPM_CRUISE_V = [700, 1000, 1480, 1560, 1650, 1785, 2450]
 
   ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
   ASCENT_THROTTLE_GAIN_V = [650.0, 900.0, 1250.0, 1500.0]
