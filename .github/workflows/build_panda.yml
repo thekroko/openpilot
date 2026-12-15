@@ -47,7 +47,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}/opendbc_repo
         run: |
-          pytest -v --tb=short opendbc_repo/opendbc/car/subaru/tests/test_icbm.py opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py
+          pytest -v --tb=short opendbc_repo/opendbc/car/subaru/tests/test_icbm.py opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py opendbc_repo/opendbc/car/subaru/tests/test_hybrid_long.py
 
       - name: Build & sign panda_h7.bin.signed
         run: |

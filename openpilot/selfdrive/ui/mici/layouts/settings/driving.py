@@ -6,7 +6,12 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
-from openpilot.sunnypilot.system.user_defaults import SHOW_SPEED_LIMIT_SIGN_KEY, get_subpilot_pref, set_subpilot_pref
+from openpilot.sunnypilot.system.user_defaults import (
+  SHOW_SPEED_LIMIT_SIGN_KEY,
+  SUBARU_HYBRID_STOP_SIGN_KEY,
+  get_subpilot_pref,
+  set_subpilot_pref,
+)
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 
@@ -48,6 +53,13 @@ class DrivingLayoutMici(NavScroller):
       description="Show or hide the map speed limit sign on the driving screen.\n" +
                   "Independent of Speed Limit Assist Mode (synced with sunnylink Visuals).",
     )
+    self._hybrid_stop_sign_toggle = BigToggle(
+      "hybrid stop-sign icbm",
+      initial_state=bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=ui_state.params, force=True)),
+      toggle_callback=self._on_hybrid_stop_sign_toggle,
+      description="Keep stock EyeSight ACC + ICBM + AEB for normal driving, and temporarily override braking/throttle " +
+                  "only at residential stop signs and red lights (mutually exclusive with Alpha Longitudinal).",
+    )
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -64,6 +76,7 @@ class DrivingLayoutMici(NavScroller):
       self._initial_cruise_speed,
       self._speed_limit_toggle,
       self._speed_limit_sign_toggle,
+      self._hybrid_stop_sign_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -77,6 +90,7 @@ class DrivingLayoutMici(NavScroller):
     )
 
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
+    self._hybrid_stop_sign_toggle.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
     if ui_state.params.get_bool("ShowDebugInfo"):
@@ -101,14 +115,24 @@ class DrivingLayoutMici(NavScroller):
   def _on_speed_limit_sign_toggle(self, state: bool):
     set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, state, params=ui_state.params, bump_version=True)
 
+  def _on_hybrid_stop_sign_toggle(self, state: bool):
+    set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, state, params=ui_state.params, bump_version=True)
+    if state:
+      ui_state.params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
+    restart_needed_callback()
+
   def _update_toggles(self):
     ui_state.update_params()
     self._initial_cruise_speed.refresh()
     self._speed_limit_toggle._load_value()
     self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))
+    self._hybrid_stop_sign_toggle.set_checked(bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=ui_state.params, force=True)))
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
+      self._hybrid_stop_sign_toggle.set_visible(ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control)
+    else:
+      self._hybrid_stop_sign_toggle.set_visible(False)
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:

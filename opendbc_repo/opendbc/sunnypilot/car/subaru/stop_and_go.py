@@ -93,7 +93,7 @@ class SnGCarController:
   def create_stop_and_go(self, packer, CC: structs.CarControl, CS, frame: int) -> list[CanData]:
     can_sends = []
 
-    if not self.enabled:
+    if not self.enabled or (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG):
       return can_sends
 
     send_resume = self.update_stop_and_go(CC, CS, frame)

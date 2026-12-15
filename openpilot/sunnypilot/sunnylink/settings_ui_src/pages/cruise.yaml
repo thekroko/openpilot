@@ -44,6 +44,24 @@ sections:
         type: capability
         field: has_longitudinal_control
         equals: true
+  - key: SubaruHybridStopSign
+    widget: toggle
+    needs_onroad_cycle: true
+    title: Hybrid Stop-Sign Override (ICBM)
+    description: Keep stock EyeSight ACC, ICBM, and factory AEB during normal driving, and temporarily override braking
+      and throttle only for residential stop signs and red lights (with bumpless handback to EyeSight). Mutually exclusive
+      with Alpha Longitudinal.
+    visibility:
+    - type: capability
+      field: icbm_available
+      equals: true
+    enablement:
+    - $ref: '#/macros/not_engaged'
+    - type: not
+      condition:
+        type: capability
+        field: has_longitudinal_control
+        equals: true
 - id: custom_acc_increments
   title: Custom ACC Speed Intervals
   description: ''

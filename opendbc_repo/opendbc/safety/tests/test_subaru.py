@@ -382,8 +382,40 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
 
 
 class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
-  # Even if ICBM/Stop-and-Go SP flags are passed alongside LONG, Panda forces longitudinal-only mode
-  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO
+  # Even if ICBM/Stop-and-Go/Hybrid SP flags are passed alongside LONG, Panda forces longitudinal-only mode
+  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO | SubaruSafetyFlagsSP.HYBRID_LONG
+
+
+class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafety):
+  # Hybrid mode: SAFETY_PARAM=0 (not LONG) with SP flag HYBRID_LONG (+ ICBM)
+  SAFETY_PARAM = 0
+  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.HYBRID_LONG
+
+  def test_hybrid_eyesight_passthrough_and_icbm_buttons(self):
+    es_dist = self.packer.make_can_msg_safety("ES_Distance", SUBARU_CAM_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 0, "Cruise_Resume": 0})
+    es_brk = self.packer.make_can_msg_safety("ES_Brake", SUBARU_CAM_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})
+    es_st = self.packer.make_can_msg_safety("ES_Status", SUBARU_CAM_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})
+
+    # Receive live Bus 2 EyeSight frames
+    self.assertTrue(self._rx(es_dist))
+    self.assertTrue(self._rx(es_brk))
+    self.assertTrue(self._rx(es_st))
+
+    # Verbatim EyeSight passthrough allowed even when controls_allowed=False and above openpilot low-speed limits
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200})))
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
+
+    # Forged non-matching values above limits or when disallowed must still be blocked
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4201})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 951, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2401, "Cruise_Hold": 1})))
+
+    # ICBM Resume button edit on Bus 2 ES_Distance allowed when controls_allowed=True
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Resume": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 1, "Cruise_Resume": 1})))
 
 
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):

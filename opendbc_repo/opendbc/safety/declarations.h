@@ -364,6 +364,9 @@ typedef struct {
   uint8_t subaru_es_brake_count;
   uint8_t subaru_es_brake_idx;
   uint8_t subaru_es_brake_data[2][8];
+  uint8_t subaru_es_status_count;
+  uint8_t subaru_es_status_idx;
+  uint8_t subaru_es_status_data[2][8];
 
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;
@@ -438,6 +441,7 @@ typedef struct {
 
   bool subaru_stop_and_go;
   bool subaru_icbm;
+  bool subaru_hybrid_long;
 
   bool tesla_fsd_14;
   uint8_t tesla_mads_screen_button_fingers;  // touch points for a MADS button press, 0 = disabled
