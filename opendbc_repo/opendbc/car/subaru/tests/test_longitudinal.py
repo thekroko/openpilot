@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 import unittest
 
-from opendbc.can import CANParser
-from opendbc.car import Bus, structs
+from opendbc.can import CANPacker, CANParser
+from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.interface import CarInterface
@@ -13,7 +13,7 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 
 def _make_ascent_cp(alpha_long: bool):
-  fp = {0: {}, 1: {}, 2: {}}
+  fp = gen_empty_fingerprint()
   cp = CarInterface.get_params(CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release=False, docs=False)
   cp_sp = CarInterface.get_params_sp(cp, CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release_sp=False, docs=False)
   return cp, cp_sp
@@ -67,11 +67,11 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
 
 
 def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False):
-  actuators = structs.CarControl.Actuators(
+  actuators = structs.CarControl.Actuators.new_message(
     torque=0.0,
     accel=accel,
     longControlState=long_state,
-  )
+  ).as_reader()
   return SimpleNamespace(
     enabled=long_active,
     latActive=False,
@@ -90,7 +90,13 @@ def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=F
 
 
 def _decode_sends(can_sends):
-  parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [], CanBus.main)
+  msgs_spec = [
+    ("ES_Distance", 20),
+    ("ES_Brake", 20),
+    ("ES_Status", 20),
+    ("ES_DashStatus", 10),
+  ]
+  parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], msgs_spec, CanBus.main)
   msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.main]
   parser.update([(0, msgs)])
   return parser.vl
@@ -113,7 +119,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertGreater(max(cp_on.longitudinalTuning.kiV), 0.0)
 
     # Other Subarus remain untouched
-    cp_forester = CarInterface.get_params(CAR.SUBARU_FORESTER, {0: {}, 1: {}, 2: {}}, [],
+    cp_forester = CarInterface.get_params(CAR.SUBARU_FORESTER, gen_empty_fingerprint(), [],
                                           alpha_long=True, is_release=False, docs=False)
     self.assertFalse(cp_forester.alphaLongitudinalAvailable)
     self.assertFalse(cp_forester.openpilotLongitudinalControl)
@@ -193,15 +199,17 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_DashStatus"]["Cruise_Fault"], 0)
 
   def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
-    from opendbc.can import CANPacker
-    cp_on, cp_sp_on = _make_ascent_cp(alpha_long=True)
-    cs = CarState(cp_on, cp_sp_on)
-    parsers = CarState.get_can_parsers(cp_on, cp_sp_on)
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
     addr, dat, _ = packer.make_can_msg("ES_DashStatus", CanBus.camera, {"Cruise_State": 3})
-    parsers[Bus.cam].update([(0, [(addr, dat, CanBus.camera)])])
-    ret, _ = cs.update(parsers)
-    self.assertFalse(ret.cruiseState.standstill)
+
+    for alpha_long, expected_standstill in ((False, True), (True, False)):
+      cp, cp_sp = _make_ascent_cp(alpha_long=alpha_long)
+      cs = CarState(cp, cp_sp)
+      parsers = CarState.get_can_parsers(cp, cp_sp)
+      cs.update(parsers)  # subscribe lazy CANParser signals
+      parsers[Bus.cam].update([(0, [(addr, dat, CanBus.camera)])])
+      ret, _ = cs.update(parsers)
+      self.assertEqual(ret.cruiseState.standstill, expected_standstill)
 
 
 if __name__ == "__main__":
