@@ -138,7 +138,8 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
   return packer.make_can_msg("ES_LKAS_State", CanBus.main, values)
 
 
-def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible, cruise_set_speed = 0, brake_lights = False):
+def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible,
+                         cruise_set_speed = 0, brake_lights = False, pcb_off = True):
   values = {s: dashstatus_msg[s] for s in [
     "CHECKSUM",
     "PCB_Off",
@@ -177,7 +178,7 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
     values["Cruise_Disengaged_Dash"] = 0
     values["Car_Follow"] = int(lead_visible)
 
-    values["PCB_Off"] = 1 # AEB is not preserved, so show the PCB_Off on dash
+    values["PCB_Off"] = int(pcb_off)
     values["LDW_Off"] = 0
     values["Cruise_Fault"] = 0
     values["Brake_Lights"] = int(brake_lights)
@@ -206,7 +207,7 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
 
   values["COUNTER"] = frame % 0x10
 
-  if long_enabled:
+  if long_enabled and int(es_brake_msg.get("AEB_Status", 0)) == 0:
     values["Cruise_Brake_Fault"] = 0
     values["AEB_Status"] = 0
     values["Cruise_Activated"] = long_active

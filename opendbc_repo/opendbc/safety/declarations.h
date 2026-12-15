@@ -361,6 +361,9 @@ typedef struct {
   uint8_t subaru_brake_status_count;
   uint8_t subaru_brake_status_idx;
   uint8_t subaru_brake_status_data[4][8];
+  uint8_t subaru_es_brake_count;
+  uint8_t subaru_es_brake_idx;
+  uint8_t subaru_es_brake_data[2][8];
 
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;

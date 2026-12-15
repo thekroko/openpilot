@@ -136,10 +136,19 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
 
     else:
+      stock_aeb_active = bool(self.CP.openpilotLongitudinalControl and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) and
+                              int(CS.es_brake_msg.get("AEB_Status", 0)) != 0)
+      if stock_aeb_active and CC.longActive:
+        # Never fight live factory EyeSight AEB with throttle
+        cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
+        cruise_rpm = CarControllerParams.RPM_INACTIVE
+
       if self.frame % 10 == 0:
+        pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
+                       CS.es_dashstatus_msg.get("PCB_Off", 0))
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
-                                                        CS.cruise_set_speed_cluster, cruise_brake >= 70))
+                                                        CS.cruise_set_speed_cluster, (cruise_brake >= 70) or stock_aeb_active, pcb_off))
 
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
@@ -150,13 +159,14 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
 
       if self.CP.openpilotLongitudinalControl:
         if self.frame % 2 == 0 and CS.brake_status_seen and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
-          es_brake_expected = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
-          can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_expected))
+          # During live AEB pass genuine Bus 0 VDC ES_Brake feedback; otherwise mirror EyeSight's own request
+          es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+          can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam))
 
         if self.frame % 5 == 0:
           can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,
                                                       self.CP.openpilotLongitudinalControl, CC.longActive, cruise_rpm,
-                                                      cruise_brake >= 70, cruise_hold))
+                                                      (cruise_brake >= 70) or (stock_aeb_active and CC.longActive), cruise_hold))
 
           can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg,
                                                      self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake))
