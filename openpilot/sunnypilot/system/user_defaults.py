@@ -132,8 +132,8 @@ def apply_user_defaults(params, overwrite: bool = False, bump_version: bool = Tr
 
   if overwrite and bump_version and applied > 0:
     try:
-      current = int(params.get("ParamsVersion") or "0")
-      params.put("ParamsVersion", str(current + 1), block=True)
+      current = int(params.get("ParamsVersion") or 0)
+      params.put("ParamsVersion", current + 1, block=True)
     except Exception:
       pass
 
