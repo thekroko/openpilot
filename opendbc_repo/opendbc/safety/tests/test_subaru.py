@@ -15,7 +15,9 @@ class SubaruMsg(enum.IntEnum):
   Steering_Torque   = 0x119
   Wheel_Speeds      = 0x13a
   ES_LKAS           = 0x122
+  ES_Brake          = 0x220
   ES_Distance       = 0x221
+  ES_Status         = 0x222
   ES_DashStatus     = 0x321
   ES_LKAS_State     = 0x322
   ES_Infotainment   = 0x323
@@ -215,6 +217,102 @@ class TestSubaruGen1TorqueIcbmStopAndGoSafety(TestSubaruGen1TorqueIcbmSafety):
                              SUBARU_CAM_BUS: (SubaruMsg.Throttle, SubaruMsg.Brake_Pedal)}
   FWD_BLACKLISTED_ADDRS = {**TestSubaruGen1TorqueIcbmSafety.FWD_BLACKLISTED_ADDRS,
                            SUBARU_MAIN_BUS: [SubaruMsg.Throttle, SubaruMsg.Brake_Pedal]}
+
+
+class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.LongitudinalGasBrakeSafetyTest):
+  SAFETY_PARAM = SubaruSafetyFlags.LONG
+
+  TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [
+    [SubaruMsg.ES_Brake, SUBARU_MAIN_BUS],
+    [SubaruMsg.ES_Status, SUBARU_MAIN_BUS],
+  ]
+  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
+                                               SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
+                                               SubaruMsg.ES_Infotainment)}
+  FWD_BLACKLISTED_ADDRS = {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
+                                            SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
+                                            SubaruMsg.ES_Infotainment]}
+
+  MIN_GAS = 808
+  MAX_GAS = 3600  # at default speed (0 m/s); scales up to 5000 at >= 30 m/s
+  INACTIVE_GAS = 1818
+  MIN_POSSIBLE_GAS = 0
+  MAX_POSSIBLE_GAS = 8191
+
+  MIN_BRAKE = 0
+  MAX_BRAKE = 600
+  MAX_POSSIBLE_BRAKE = 1000
+
+  MAX_RPM = 3600
+  INACTIVE_RPM = 0
+
+  def _send_gas_msg(self, gas):
+    values = {"Cruise_Throttle": gas, "Cruise_Brake_Active": 0, "Cruise_Cancel": 0}
+    return self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, values)
+
+  def _send_brake_msg(self, brake):
+    values = {"Brake_Pressure": brake, "AEB_Status": 0, "Cruise_Brake_Active": 0}
+    return self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, values)
+
+  def _send_status_msg(self, rpm, cruise_hold=0):
+    values = {"Cruise_RPM": rpm, "Cruise_Hold": cruise_hold}
+    return self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, values)
+
+  def _set_speed_ms(self, speed_ms):
+    for _ in range(common.MAX_SAMPLE_VALS):
+      self._rx(self._speed_msg(speed_ms * 3.6))
+
+  def test_speed_dependent_max_gas(self):
+    self.safety.set_controls_allowed(True)
+    for speed_ms, expected_max_gas in [
+      (0.0, 3600),
+      (10.0, 3600),
+      (15.0, 3600),
+      (22.5, 4300),
+      (30.0, 5000),
+      (35.0, 5000),
+    ]:
+      with self.subTest(speed_ms=speed_ms, expected_max_gas=expected_max_gas):
+        self._set_speed_ms(speed_ms)
+        # Allow small 0.057 kph wheel-speed quantization tolerance (+/- 1 throttle count) on interpolated midpoint
+        self.assertTrue(self._tx(self._send_gas_msg(expected_max_gas - 2)))
+        self.assertFalse(self._tx(self._send_gas_msg(expected_max_gas + 2)))
+        self.assertFalse(self._tx(self._send_gas_msg(5001)))
+
+  def test_aeb_and_brake_active_safety(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      # Forged AEB status must always be blocked
+      for aeb in (1, 8, 15):
+        msg = self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS,
+                                              {"Brake_Pressure": 0, "AEB_Status": aeb, "Cruise_Brake_Active": 0})
+        self.assertFalse(self._tx(msg))
+
+      # Cruise_Brake_Active only allowed when longitudinal is allowed
+      es_brk_active = self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS,
+                                                      {"Brake_Pressure": 0, "AEB_Status": 0, "Cruise_Brake_Active": 1})
+      es_dist_active = self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                       {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Brake_Active": 1, "Cruise_Cancel": 0})
+      self.assertEqual(controls_allowed, self._tx(es_brk_active))
+      self.assertEqual(controls_allowed, self._tx(es_dist_active))
+
+  def test_es_status_rpm_and_hold(self):
+    self._generic_limit_safety_check(self._send_status_msg, 0, self.MAX_RPM, 0, 5000, 1, self.INACTIVE_RPM)
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(controls_allowed, self._tx(self._send_status_msg(0, cruise_hold=1)))
+
+  def test_cancel_always_allowed(self):
+    for controls_allowed in (False, True):
+      self.safety.set_controls_allowed(controls_allowed)
+      msg = self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                            {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Cancel": 1, "Cruise_Brake_Active": 0})
+      self.assertTrue(self._tx(msg))
+
+
+class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
+  # Even if ICBM/Stop-and-Go SP flags are passed alongside LONG, Panda forces longitudinal-only mode
+  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO
 
 
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):

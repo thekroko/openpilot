@@ -64,6 +64,7 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
   if pcm_cancel_cmd:
     values["Cruise_Cancel"] = 1
     values["Cruise_Throttle"] = 1818 # inactive throttle
+    values["Cruise_Brake_Active"] = 0
   else:
     if cruise_set is not None:
       values["Cruise_Set"] = int(cruise_set)
@@ -137,7 +138,7 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
   return packer.make_can_msg("ES_LKAS_State", CanBus.main, values)
 
 
-def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible):
+def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible, cruise_set_speed = 0):
   values = {s: dashstatus_msg[s] for s in [
     "CHECKSUM",
     "PCB_Off",
@@ -179,6 +180,8 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
     values["PCB_Off"] = 1 # AEB is not preserved, so show the PCB_Off on dash
     values["LDW_Off"] = 0
     values["Cruise_Fault"] = 0
+    if values["Cruise_Set_Speed"] == 0 and cruise_set_speed > 0:
+      values["Cruise_Set_Speed"] = cruise_set_speed
 
   # Filter stock LKAS disabled and Keep hands on steering wheel OFF alerts
   if values["LKAS_State_Msg"] in (2, 3):
@@ -204,6 +207,7 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
 
   if long_enabled:
     values["Cruise_Brake_Fault"] = 0
+    values["AEB_Status"] = 0
     values["Cruise_Activated"] = long_active
 
     values["Brake_Pressure"] = brake_value
@@ -214,7 +218,7 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
   return packer.make_can_msg("ES_Brake", CanBus.main, values)
 
 
-def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cruise_rpm):
+def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cruise_rpm, brake_lights = False, cruise_hold = False):
   values = {s: es_status_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -233,6 +237,8 @@ def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cr
     values["Cruise_Fault"] = 0
 
     values["Cruise_Activated"] = long_active
+    values["Brake_Lights"] = int(brake_lights)
+    values["Cruise_Hold"] = int(cruise_hold)
 
   return packer.make_can_msg("ES_Status", CanBus.main, values)
 

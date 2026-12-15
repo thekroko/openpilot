@@ -1,0 +1,208 @@
+from types import SimpleNamespace
+import unittest
+
+from opendbc.can import CANParser
+from opendbc.car import Bus, structs
+from opendbc.car.subaru.carcontroller import CarController
+from opendbc.car.subaru.carstate import CarState
+from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.values import CAR, DBC, CanBus, CarControllerParams, SubaruSafetyFlags
+
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
+
+
+def _make_ascent_cp(alpha_long: bool):
+  fp = {0: {}, 1: {}, 2: {}}
+  cp = CarInterface.get_params(CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release=False, docs=False)
+  cp_sp = CarInterface.get_params_sp(cp, CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release_sp=False, docs=False)
+  return cp, cp_sp
+
+
+def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
+  out = SimpleNamespace(
+    vEgo=v_ego,
+    standstill=standstill,
+    steeringTorque=0.0,
+    steeringRateDeg=0.0,
+    cruiseState=SimpleNamespace(enabled=True, available=True, speed=set_speed_cluster / 2.23694),
+  )
+  return SimpleNamespace(
+    out=out,
+    cruise_set_speed_cluster=set_speed_cluster,
+    es_distance_seen=True,
+    es_distance_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Cruise_Fault": 0,
+      "Cruise_Throttle": 1818, "Signal2": 0, "Car_Follow": 0, "Low_Speed_Follow": 0,
+      "Cruise_Soft_Disable": 0, "Signal7": 0, "Cruise_Brake_Active": 0, "Distance_Swap": 0,
+      "Cruise_EPB": 0, "Signal4": 0, "Close_Distance": 0, "Signal5": 0,
+      "Cruise_Cancel": 0, "Cruise_Set": 0, "Cruise_Resume": 0, "Signal6": 0,
+    },
+    es_brake_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Brake_Pressure": 0,
+      "AEB_Status": 8, "Cruise_Brake_Lights": 0, "Cruise_Brake_Fault": 1,
+      "Cruise_Brake_Active": 0, "Cruise_Activated": 0, "Signal3": 0,
+    },
+    es_status_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Cruise_Fault": 1,
+      "Cruise_RPM": 0, "Cruise_Activated": 0, "Brake_Lights": 0, "Cruise_Hold": 0, "Signal3": 0,
+    },
+    es_dashstatus_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "PCB_Off": 0, "LDW_Off": 0, "Signal1": 0,
+      "Cruise_State_Msg": 0, "LKAS_State_Msg": 0, "Signal2": 0, "Cruise_Soft_Disable": 0,
+      "Cruise_Status_Msg": 0, "Signal3": 0, "Cruise_Distance": 2, "Signal4": 0,
+      "Conventional_Cruise": 0, "Signal5": 0, "Cruise_Disengaged_Dash": 0,
+      "Cruise_Activated_Dash": 0, "Signal6": 0, "Cruise_Set_Speed": 0,
+      "Cruise_Fault": 1, "Cruise_On": 1, "Display_Own_Car": 0, "Brake_Lights": 0,
+      "Car_Follow": 0, "Signal7": 0, "Far_Distance": 0, "Cruise_State": 3,
+    },
+    es_lkas_state_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "LKAS_Alert_Msg": 0, "Signal1": 0, "LKAS_ACTIVE": 0,
+      "LKAS_Dash_State": 0, "Signal2": 0, "Backward_Speed_Limit_Menu": 0,
+      "LKAS_Left_Line_Enable": 0, "LKAS_Left_Line_Light_Blink": 0,
+      "LKAS_Right_Line_Enable": 0, "LKAS_Right_Line_Light_Blink": 0,
+      "LKAS_Left_Line_Visible": 0, "LKAS_Right_Line_Visible": 0, "LKAS_Alert": 0, "Signal3": 0,
+    },
+  )
+
+
+def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False):
+  actuators = structs.CarControl.Actuators(
+    torque=0.0,
+    accel=accel,
+    longControlState=long_state,
+  )
+  return SimpleNamespace(
+    enabled=long_active,
+    latActive=False,
+    longActive=long_active,
+    actuators=actuators,
+    hudControl=SimpleNamespace(
+      leadVisible=False,
+      visualAlert=structs.CarControl.HUDControl.VisualAlert.none,
+      leftLaneVisible=False,
+      rightLaneVisible=False,
+      leftLaneDepart=False,
+      rightLaneDepart=False,
+    ),
+    cruiseControl=SimpleNamespace(cancel=cancel),
+  )
+
+
+def _decode_sends(can_sends):
+  parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [], CanBus.main)
+  msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.main]
+  parser.update([(0, msgs)])
+  return parser.vl
+
+
+class TestSubaruAscentLongitudinal(unittest.TestCase):
+  def test_interface_toggle_and_mutual_exclusion(self):
+    cp_off, cp_sp_off = _make_ascent_cp(alpha_long=False)
+    self.assertTrue(cp_off.alphaLongitudinalAvailable)
+    self.assertFalse(cp_off.openpilotLongitudinalControl)
+    self.assertFalse(cp_off.safetyConfigs[0].safetyParam & SubaruSafetyFlags.LONG.value)
+    self.assertTrue(cp_sp_off.intelligentCruiseButtonManagementAvailable)
+
+    cp_on, cp_sp_on = _make_ascent_cp(alpha_long=True)
+    self.assertTrue(cp_on.alphaLongitudinalAvailable)
+    self.assertTrue(cp_on.openpilotLongitudinalControl)
+    self.assertTrue(cp_on.safetyConfigs[0].safetyParam & SubaruSafetyFlags.LONG.value)
+    self.assertFalse(cp_sp_on.intelligentCruiseButtonManagementAvailable)
+    self.assertAlmostEqual(cp_on.longitudinalActuatorDelay, 0.5)
+    self.assertGreater(max(cp_on.longitudinalTuning.kiV), 0.0)
+
+    # Other Subarus remain untouched
+    cp_forester = CarInterface.get_params(CAR.SUBARU_FORESTER, {0: {}, 1: {}, 2: {}}, [],
+                                          alpha_long=True, is_release=False, docs=False)
+    self.assertFalse(cp_forester.alphaLongitudinalAvailable)
+    self.assertFalse(cp_forester.openpilotLongitudinalControl)
+
+  def _step_long(self, cc_obj, cs_obj):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    ctrl.frame = 0  # triggers 20 Hz (frame % 5 == 0) and 10 Hz (frame % 10 == 0)
+    _, can_sends = ctrl.update(cc_obj, SimpleNamespace(), cs_obj, 0)
+    return _decode_sends(can_sends)
+
+  def test_inactive_sends_safe_idle_values(self):
+    vl = self._step_long(_make_cc(long_active=False, accel=1.5), _make_cs(v_ego=25.0))
+    self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 0)
+    self.assertEqual(vl["ES_Status"]["Cruise_RPM"], 0)
+    self.assertEqual(vl["ES_Status"]["Cruise_Hold"], 0)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(vl["ES_Brake"]["AEB_Status"], 0)
+    self.assertEqual(vl["ES_Brake"]["Cruise_Brake_Active"], 0)
+
+  def test_highway_cruise_and_uphill_climb(self):
+    # Flat 70 mph cruise: feedforward must be well above stock 1818 idle
+    vl_flat = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=31.3))
+    self.assertGreater(vl_flat["ES_Distance"]["Cruise_Throttle"], 3200)
+    self.assertGreater(vl_flat["ES_Status"]["Cruise_RPM"], 2100)
+    self.assertEqual(vl_flat["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Steep highway uphill at 70 mph: exceeds legacy 3400 cap, stays under Panda's 5000 limit
+    vl_hill = self._step_long(_make_cc(long_active=True, accel=0.8), _make_cs(v_ego=31.3))
+    self.assertGreater(vl_hill["ES_Distance"]["Cruise_Throttle"], 4000)
+    self.assertLessEqual(vl_hill["ES_Distance"]["Cruise_Throttle"], 4900)
+    self.assertLessEqual(vl_hill["ES_Status"]["Cruise_RPM"], CarControllerParams.RPM_MAX)
+    self.assertEqual(vl_hill["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Low-speed launch stays inside Panda's 3600 low-speed cap
+    vl_low = self._step_long(_make_cc(long_active=True, accel=2.0), _make_cs(v_ego=5.0))
+    self.assertLessEqual(vl_low["ES_Distance"]["Cruise_Throttle"], 3550)
+
+  def test_engine_brake_to_hydraulic_brake_and_standstill_hold(self):
+    # Light coasting: engine braking only (no hydraulic brake yet)
+    vl_coast = self._step_long(_make_cc(long_active=True, accel=-0.2), _make_cs(v_ego=22.5))
+    self.assertGreater(vl_coast["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertLess(vl_coast["ES_Distance"]["Cruise_Throttle"], 3040)
+    self.assertEqual(vl_coast["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Moderate braking: throttle drops to 808, hydraulic brake and brake lights active, AEB zeroed
+    vl_brk = self._step_long(_make_cc(long_active=True, accel=-1.5), _make_cs(v_ego=20.0))
+    self.assertEqual(vl_brk["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertEqual(vl_brk["ES_Distance"]["Cruise_Brake_Active"], 1)
+    self.assertGreater(vl_brk["ES_Brake"]["Brake_Pressure"], 180)
+    self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Active"], 1)
+    self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Lights"], 1)
+    self.assertEqual(vl_brk["ES_Brake"]["AEB_Status"], 0)
+    self.assertEqual(vl_brk["ES_Status"]["Brake_Lights"], 1)
+    self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
+
+    # Full stop hold: Cruise_Hold engaged, firm brake pressure, throttle at 808
+    vl_hold = self._step_long(
+      _make_cc(long_active=True, accel=-2.0, long_state=LongCtrlState.stopping),
+      _make_cs(v_ego=0.0, standstill=True),
+    )
+    self.assertEqual(vl_hold["ES_Status"]["Cruise_Hold"], 1)
+    self.assertEqual(vl_hold["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertGreater(vl_hold["ES_Brake"]["Brake_Pressure"], 250)
+
+  def test_cancel_clears_brake_active_and_sets_inactive_throttle(self):
+    vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), _make_cs(v_ego=20.0))
+    self.assertEqual(vl["ES_Distance"]["Cruise_Cancel"], 1)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 0)
+
+  def test_dashstatus_preserves_cluster_set_speed_on_eyesight_zero(self):
+    vl = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=25.0, set_speed_cluster=65))
+    self.assertEqual(vl["ES_DashStatus"]["Cruise_Set_Speed"], 65)
+    self.assertEqual(vl["ES_DashStatus"]["PCB_Off"], 1)
+    self.assertEqual(vl["ES_DashStatus"]["Cruise_Fault"], 0)
+
+  def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
+    from opendbc.can import CANPacker
+    cp_on, cp_sp_on = _make_ascent_cp(alpha_long=True)
+    cs = CarState(cp_on, cp_sp_on)
+    parsers = CarState.get_can_parsers(cp_on, cp_sp_on)
+    packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
+    addr, dat, _ = packer.make_can_msg("ES_DashStatus", CanBus.camera, {"Cruise_State": 3})
+    parsers[Bus.cam].update([(0, [(addr, dat, CanBus.camera)])])
+    ret, _ = cs.update(parsers)
+    self.assertFalse(ret.cruiseState.standstill)
+
+
+if __name__ == "__main__":
+  unittest.main()

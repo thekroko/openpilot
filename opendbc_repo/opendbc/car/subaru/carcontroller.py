@@ -1,10 +1,12 @@
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import Bus, make_tester_present_msg
+from opendbc.car import Bus, make_tester_present_msg, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
-from opendbc.car.subaru.values import DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 from opendbc.sunnypilot.car.subaru.icbm import IntelligentCruiseButtonManagementInterface
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
@@ -63,16 +65,45 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       self.apply_torque_last = apply_torque
 
     # *** longitudinal ***
-
+    cruise_hold = False
     if CC.longActive:
-      apply_throttle = int(round(np.interp(actuators.accel, CarControllerParams.THROTTLE_LOOKUP_BP, CarControllerParams.THROTTLE_LOOKUP_V)))
-      apply_rpm = int(round(np.interp(actuators.accel, CarControllerParams.RPM_LOOKUP_BP, CarControllerParams.RPM_LOOKUP_V)))
-      apply_brake = int(round(np.interp(actuators.accel, CarControllerParams.BRAKE_LOOKUP_BP, CarControllerParams.BRAKE_LOOKUP_V)))
+      if self.CP.carFingerprint == CAR.SUBARU_ASCENT:
+        v_ego = float(CS.out.vEgo)
+        accel = float(actuators.accel)
+        thr_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_THROTTLE_CRUISE_V))
+        rpm_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_RPM_CRUISE_V))
+        thr_max = int(round(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_MAX_BP, CarControllerParams.ASCENT_THROTTLE_MAX_V)))
 
-      # limit min and max values
-      cruise_throttle = np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, CarControllerParams.THROTTLE_MAX)
-      cruise_rpm = np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX)
-      cruise_brake = np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX)
+        if accel >= 0.0:
+          thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
+          apply_throttle = int(round(thr_cruise + accel * thr_gain))
+          apply_rpm = int(round(rpm_cruise + accel * CarControllerParams.ASCENT_RPM_GAIN))
+          apply_brake = CarControllerParams.BRAKE_MIN
+        else:
+          apply_throttle = int(round(np.interp(accel, [CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL, 0.0],
+                                               [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
+          apply_rpm = int(round(np.interp(accel, [CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL, 0.0],
+                                          [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
+          apply_brake = int(round(np.interp(accel, CarControllerParams.ASCENT_BRAKE_LOOKUP_BP,
+                                            CarControllerParams.ASCENT_BRAKE_LOOKUP_V)))
+
+        if actuators.longControlState == LongCtrlState.stopping and CS.out.standstill:
+          apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
+          apply_rpm = CarControllerParams.RPM_INACTIVE
+          cruise_hold = True
+
+        cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
+        cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
+        cruise_brake = int(np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX))
+      else:
+        apply_throttle = int(round(np.interp(actuators.accel, CarControllerParams.THROTTLE_LOOKUP_BP, CarControllerParams.THROTTLE_LOOKUP_V)))
+        apply_rpm = int(round(np.interp(actuators.accel, CarControllerParams.RPM_LOOKUP_BP, CarControllerParams.RPM_LOOKUP_V)))
+        apply_brake = int(round(np.interp(actuators.accel, CarControllerParams.BRAKE_LOOKUP_BP, CarControllerParams.BRAKE_LOOKUP_V)))
+
+        # limit min and max values
+        cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, CarControllerParams.THROTTLE_MAX))
+        cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
+        cruise_brake = int(np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX))
     else:
       cruise_throttle = CarControllerParams.THROTTLE_INACTIVE
       cruise_rpm = CarControllerParams.RPM_MIN
@@ -101,7 +132,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     else:
       if self.frame % 10 == 0:
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
-                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible))
+                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
+                                                        CS.cruise_set_speed_cluster))
 
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
@@ -113,7 +145,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       if self.CP.openpilotLongitudinalControl:
         if self.frame % 5 == 0:
           can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,
-                                                      self.CP.openpilotLongitudinalControl, CC.longActive, cruise_rpm))
+                                                      self.CP.openpilotLongitudinalControl, CC.longActive, cruise_rpm,
+                                                      cruise_brake >= 70, cruise_hold))
 
           can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg,
                                                      self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake))
