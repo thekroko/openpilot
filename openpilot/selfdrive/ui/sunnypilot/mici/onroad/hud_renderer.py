@@ -6,6 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import raylib_nb as rl
 
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
@@ -25,6 +26,12 @@ SPEED_LIMIT_H = 56
 SPEED_LIMIT_TOP_Y = 8
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
 SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
+
+HYBRID_PILL_W = 40
+HYBRID_PILL_H = 24
+HYBRID_ES_GREEN = rl.Color(46, 204, 113, 255)
+HYBRID_OP_BLUE = rl.Color(45, 140, 255, 255)
+HYBRID_BLEND_AMBER = rl.Color(245, 166, 35, 255)
 
 
 def _draw_text_centered(font: rl.Font, text: str, size: int, cx: float, cy: float, color: rl.Color) -> None:
@@ -47,6 +54,10 @@ class HudRendererSP(HudRenderer):
     self._speed_limit_final: float = 0.0
     self._speed_limit_valid: bool = False
     self._has_speed_limit: bool = False
+
+    self._hybrid_badge_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
+    self._hybrid_state: int = 0
+    self._hybrid_mode_active: bool = False
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -81,6 +92,17 @@ class HudRendererSP(HudRenderer):
         self._speed_limit_valid = True
         has_limit = round(self._speed_limit) > 0
     self._has_speed_limit = has_limit
+
+    cp = ui_state.CP
+    cp_sp = ui_state.CP_SP
+    self._hybrid_mode_active = bool(
+      cp is not None and cp.brand == "subaru" and not cp.openpilotLongitudinalControl
+      and cp_sp is not None and (cp_sp.flags & SubaruFlagsSP.HYBRID_LONG)
+    )
+    if self._hybrid_mode_active and ui_state.received_since_started("carOutput"):
+      self._hybrid_state = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed))
+    else:
+      self._hybrid_state = 0
 
   def _draw_speed_limit(self, rect: rl.Rectangle) -> None:
     mode = ui_state.speed_limit_mode
@@ -152,8 +174,40 @@ class HudRendererSP(HudRenderer):
     icon_pos = rl.Vector2(cx - self._txt_torque_wheel.width / 2, cy - self._txt_torque_wheel.height / 2)
     rl.draw_texture_ex(self._txt_torque_wheel, icon_pos, 0.0, 1.0, rl.Color(255, 255, 255, int(230 * alpha)))
 
+  def _draw_hybrid_badge(self, rect: rl.Rectangle) -> None:
+    visible = self._hybrid_mode_active and self._can_draw_top_icons
+    alpha = self._hybrid_badge_alpha_filter.update(1.0 if visible else 0.0)
+    if alpha < 1e-2:
+      return
+
+    # Sit in top-right just left of ConfidenceBall (or shift left if uncalibrated torque ring is shown)
+    cx = rect.x + rect.width - (108 if self._show_torque_uncalibrated else 66)
+    cy = rect.y + 26
+    pill = rl.Rectangle(cx - HYBRID_PILL_W / 2, cy - HYBRID_PILL_H / 2, HYBRID_PILL_W, HYBRID_PILL_H)
+
+    if self._hybrid_state == 1:  # OVERRIDE (openpilot braking/stopping/launching)
+      bg = rl.fade(HYBRID_OP_BLUE, 0.90 * alpha)
+      border = rl.Color(255, 255, 255, int(220 * alpha))
+      txt_color = rl.Color(255, 255, 255, int(255 * alpha))
+      label = "OP"
+    elif self._hybrid_state == 2:  # BLENDING_OUT (handing back to EyeSight)
+      bg = rl.fade(HYBRID_BLEND_AMBER, 0.90 * alpha)
+      border = rl.Color(255, 255, 255, int(220 * alpha))
+      txt_color = rl.Color(20, 20, 20, int(255 * alpha))
+      label = "OP"
+    else:  # PASSTHROUGH (EyeSight + ICBM active)
+      bg = rl.Color(0, 0, 0, int(135 * alpha))
+      border = rl.fade(HYBRID_ES_GREEN, 0.90 * alpha) if self._engaged else rl.Color(255, 255, 255, int(110 * alpha))
+      txt_color = rl.fade(HYBRID_ES_GREEN, alpha) if self._engaged else rl.Color(220, 220, 220, int(180 * alpha))
+      label = "ES"
+
+    rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.5, border)
+    _draw_text_centered(self._font_bold, label, 13, cx, cy, txt_color)
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self.blind_spot_indicators.render(rect)
     self._draw_speed_limit(rect)
     self._draw_torque_uncalibrated_icon(rect)
+    self._draw_hybrid_badge(rect)

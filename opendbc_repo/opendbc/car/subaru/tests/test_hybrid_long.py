@@ -110,7 +110,7 @@ def _make_cc_sp():
 
 def _decode_main(can_sends):
   parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt],
-                     [("ES_Distance", 20), ("ES_Brake", 20), ("ES_Status", 20)], CanBus.main)
+                     [("ES_Distance", 20), ("ES_Brake", 20), ("ES_Status", 20), ("ES_DashStatus", 10)], CanBus.main)
   parser.update([(0, [(a, d, b) for a, d, b in can_sends if b == CanBus.main])])
   return parser.vl
 
@@ -156,25 +156,30 @@ class TestSubaruHybridStopSign(unittest.TestCase):
     self.assertGreater(vl["ES_Brake"]["Brake_Pressure"], 200)
     # 0x13c ES_Brake masked to 0 (EyeSight's Cruise_Brake_Active) on Bus 2 while overriding
     ctrl.frame = tick * 10  # divisible by both 2 and 5
-    _, sends_both = ctrl.update(_make_cc(accel=-2.0, long_state=LongCtrlState.stopping), _make_cc_sp(),
-                                _make_cs(v_ego=0.0, standstill=True, es_thr=5500, bs_es_brk=1), 0)
-    self.assertEqual(_decode_main(sends_both)["ES_Status"]["Cruise_Hold"], 1)
-    self.assertGreaterEqual(_decode_main(sends_both)["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
+    new_act, sends_both = ctrl.update(_make_cc(accel=-2.0, long_state=LongCtrlState.stopping), _make_cc_sp(),
+                                      _make_cs(v_ego=0.0, standstill=True, es_thr=5500, bs_es_brk=1), 0)
+    vl_both = _decode_main(sends_both)
+    self.assertEqual(vl_both["ES_Status"]["Cruise_Hold"], 1)
+    self.assertGreaterEqual(vl_both["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
+    self.assertEqual(vl_both["ES_DashStatus"]["Brake_Lights"], 1)
+    self.assertEqual(int(new_act.speed), int(HybridState.OVERRIDE))
     self.assertEqual(_decode_cam(sends_both)["Brake_Status"]["ES_Brake"], 0)
 
     # Clear stop sign & launch: release_confirm ticks -> BLENDING_OUT
     for _ in range(HYBRID_RELEASE_CONFIRM_TICKS):
       tick += 1
       ctrl.frame = tick * 5
-      ctrl.update(_make_cc(accel=0.8), _make_cc_sp(), _make_cs(v_ego=8.0, es_thr=3200, es_rpm=1800), 0)
+      new_act, _ = ctrl.update(_make_cc(accel=0.8), _make_cc_sp(), _make_cs(v_ego=8.0, es_thr=3200, es_rpm=1800), 0)
     self.assertEqual(ctrl.hybrid_state, HybridState.BLENDING_OUT)
+    self.assertEqual(int(new_act.speed), int(HybridState.BLENDING_OUT))
 
     # Blend ticks -> returns cleanly to PASSTHROUGH
     for _ in range(HYBRID_BLEND_TICKS):
       tick += 1
       ctrl.frame = tick * 5
-      _, sends = ctrl.update(_make_cc(accel=0.2), _make_cc_sp(), _make_cs(v_ego=10.0, es_thr=2400, es_rpm=1450), 0)
+      new_act, sends = ctrl.update(_make_cc(accel=0.2), _make_cc_sp(), _make_cs(v_ego=10.0, es_thr=2400, es_rpm=1450), 0)
     self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
+    self.assertEqual(int(new_act.speed), int(HybridState.PASSTHROUGH))
     self.assertEqual(_decode_main(sends)["ES_Distance"]["Cruise_Throttle"], 2400)
 
   def test_immediate_yield_to_factory_aeb(self):

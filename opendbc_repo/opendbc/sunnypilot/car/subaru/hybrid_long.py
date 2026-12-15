@@ -74,6 +74,7 @@ class SubaruHybridLongController:
     self.CP = CP
     self.CP_SP = CP_SP
     self.hybrid_state = HybridState.PASSTHROUGH
+    self.hybrid_braking = False
     self._entry_ticks = 0
     self._release_ticks = 0
     self._blend_ticks = 0
@@ -89,6 +90,7 @@ class SubaruHybridLongController:
 
   def _reset_hybrid(self):
     self.hybrid_state = HybridState.PASSTHROUGH
+    self.hybrid_braking = False
     self._entry_ticks = 0
     self._release_ticks = 0
     self._blend_ticks = 0
@@ -184,4 +186,5 @@ class SubaruHybridLongController:
     can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk))
     can_sends.append(subarucan.create_es_distance(packer, frame // 5, CS.es_distance_msg, 0, False,
                                                   True, cmd_brk > 0, cmd_thr))
+    self.hybrid_braking = cmd_brk >= 70
     return can_sends
