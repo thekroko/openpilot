@@ -52,24 +52,24 @@ class CarControllerParams:
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
   # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
-  # Pitch-free steady-speed medians across 20,989 active factory EyeSight frames (0..78 mph)
+  # Refined from live 2020 Ascent EyeSight + Alpha Long drive logs (0..78 mph)
   ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 32.5]
-  ASCENT_THROTTLE_CRUISE_V = [1818, 2000, 2285, 2585, 2860, 3065, 3550]
+  ASCENT_THROTTLE_CRUISE_V = [1818, 1920, 2150, 2550, 2860, 3065, 3550]
   ASCENT_RPM_CRUISE_V = [700, 950, 1205, 1300, 1540, 1785, 2450]
 
   ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
-  ASCENT_THROTTLE_GAIN_V = [900.0, 1100.0, 1300.0, 1500.0]
+  ASCENT_THROTTLE_GAIN_V = [650.0, 900.0, 1250.0, 1500.0]
   ASCENT_RPM_GAIN = 1100.0
 
   # Keep 50-100 count safety margin below Panda's speed-dependent 3600..5000 limit
   ASCENT_THROTTLE_MAX_BP = [15.0, 30.0]
   ASCENT_THROTTLE_MAX_V = [3550, 4900]
 
-  # Speed-dependent engine-brake handoff: crisp hydraulic braking at low speed (CVT creep),
-  # smooth engine-brake coasting up to -0.25 m/s^2 at highway speeds.
+  # Measured ~225 Brake_Pressure per m/s^2 on 4500 lb Ascent (780 = -3.5 m/s^2, margin under Panda 800)
+  ASCENT_BRAKE_MAX = 780
   ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0]
   ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25]
-  ASCENT_STANDSTILL_MIN_BRAKE = 200
+  ASCENT_STANDSTILL_MIN_BRAKE = 260
 
 
 class SubaruSafetyFlags(IntFlag):

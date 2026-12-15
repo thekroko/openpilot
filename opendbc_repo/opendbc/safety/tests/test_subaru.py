@@ -240,8 +240,8 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
   MAX_POSSIBLE_GAS = 8191
 
   MIN_BRAKE = 0
-  MAX_BRAKE = 600
-  MAX_POSSIBLE_BRAKE = 1000
+  MAX_BRAKE = 800
+  MAX_POSSIBLE_BRAKE = 1200
 
   MAX_RPM = 3600
   INACTIVE_RPM = 0

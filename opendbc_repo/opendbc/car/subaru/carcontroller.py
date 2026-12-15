@@ -78,8 +78,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         if stopping:
           apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
           apply_rpm = CarControllerParams.RPM_INACTIVE
-          apply_brake = int(round(np.interp(accel, CarControllerParams.BRAKE_LOOKUP_BP,
-                                            CarControllerParams.BRAKE_LOOKUP_V)))
+          apply_brake = int(round(np.interp(accel, [-3.5, 0.0],
+                                            [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
           if CS.out.standstill:
             apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
             cruise_hold = True
@@ -96,11 +96,11 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
           apply_rpm = int(round(np.interp(accel, [eb_accel, 0.0],
                                           [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
           apply_brake = int(round(np.interp(accel, [-3.5, eb_accel],
-                                            [CarControllerParams.BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
+                                            [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
 
         cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
         cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
-        cruise_brake = int(np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX))
+        cruise_brake = int(np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.ASCENT_BRAKE_MAX))
       else:
         apply_throttle = int(round(np.interp(actuators.accel, CarControllerParams.THROTTLE_LOOKUP_BP, CarControllerParams.THROTTLE_LOOKUP_V)))
         apply_rpm = int(round(np.interp(actuators.accel, CarControllerParams.RPM_LOOKUP_BP, CarControllerParams.RPM_LOOKUP_V)))

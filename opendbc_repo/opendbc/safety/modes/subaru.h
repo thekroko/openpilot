@@ -155,7 +155,7 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     .min_gas = 808,       // appears to be engine braking
     .max_gas = subaru_max_gas,
     .inactive_gas = 1818, // this is zero acceleration
-    .max_brake = 600,     // approx -3.5 m/s^2
+    .max_brake = 800,     // approx -3.5 m/s^2 on 4500 lb Ascent
 
     .min_transmission_rpm = 0,
     .max_transmission_rpm = 3600,

@@ -171,17 +171,21 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_low_brk["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
     self.assertGreater(vl_low_brk["ES_Brake"]["Brake_Pressure"], 0)
 
-    # Moderate braking: throttle drops to 808, hydraulic brake and brake lights active, AEB zeroed
+    # Moderate braking: throttle drops to 808, recalibrated ~225 bp/(m/s^2) Ascent brake pressure, AEB zeroed
     vl_brk = self._step_long(_make_cc(long_active=True, accel=-1.5), _make_cs(v_ego=20.0))
     self.assertEqual(vl_brk["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
     self.assertEqual(vl_brk["ES_Distance"]["Cruise_Brake_Active"], 1)
-    self.assertGreater(vl_brk["ES_Brake"]["Brake_Pressure"], 180)
+    self.assertGreater(vl_brk["ES_Brake"]["Brake_Pressure"], 280)
     self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Active"], 1)
     self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Brake"]["AEB_Status"], 0)
     self.assertEqual(vl_brk["ES_Status"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
+
+    # Full emergency braking stays within Ascent Panda 800 limit (780 ceiling)
+    vl_max_brk = self._step_long(_make_cc(long_active=True, accel=-3.5), _make_cs(v_ego=20.0))
+    self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
 
     # Stopping before standstill: immediate hydraulic brake with zero coasting deadzone
     vl_stopping = self._step_long(
