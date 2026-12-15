@@ -108,7 +108,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.cruiseState.enabled = cp_cruise.vl["CruiseControl"]["Cruise_Activated"] != 0
       ret.cruiseState.available = cp_cruise.vl["CruiseControl"]["Cruise_On"] != 0
-    if not self.CP_SP.pcmCruiseSpeed and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
+    if (not self.CP_SP.pcmCruiseSpeed or self.CP.openpilotLongitudinalControl) and \
+       not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
       cruise_status_speed = int(cp.vl["Cruise_Status"]["Cruise_Set_Speed"])
       set_speed_cluster = cruise_status_speed if cruise_status_speed > 0 else int(cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"])
     else:
@@ -133,7 +134,7 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.steerFaultTemporary = cp.vl["Steering_Torque"]["Steer_Warning"] == 1
       ret.cruiseState.nonAdaptive = cp_cam.vl["ES_DashStatus"]["Conventional_Cruise"] == 1
-      ret.cruiseState.standstill = cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3
+      ret.cruiseState.standstill = False if self.CP.openpilotLongitudinalControl else (cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3)
       ret.stockFcw = (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 1) or \
                      (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 2)
 

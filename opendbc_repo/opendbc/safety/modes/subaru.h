@@ -29,7 +29,9 @@
 #define MSG_SUBARU_Brake_Pedal           0x139U
 
 #define MSG_SUBARU_ES_LKAS               0x122U
+#define MSG_SUBARU_ES_Brake              0x220U
 #define MSG_SUBARU_ES_Distance           0x221U
+#define MSG_SUBARU_ES_Status             0x222U
 #define MSG_SUBARU_ES_DashStatus         0x321U
 #define MSG_SUBARU_ES_LKAS_State         0x322U
 #define MSG_SUBARU_ES_Infotainment       0x323U
@@ -49,6 +51,11 @@
 
 #define SUBARU_ICBM_TX_MSGS \
   {MSG_SUBARU_ES_Distance, SUBARU_MAIN_BUS, 8, .check_relay = true}, \
+
+#define SUBARU_LONG_TX_MSGS \
+  {MSG_SUBARU_ES_Brake,          SUBARU_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_ES_Distance,       SUBARU_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_ES_Status,         SUBARU_MAIN_BUS, 8, .check_relay = true}, \
 
 #define SUBARU_STOP_AND_GO_TX_MSGS \
   {MSG_SUBARU_Throttle,          SUBARU_CAM_BUS,  8, .check_relay = true}, \
@@ -120,6 +127,7 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
     uint32_t fl = (GET_BYTES_LE(msg, 6, 2) >> 3) & 0x1FFFU;
 
     safety.vehicle_moving = (fr | rr | rl | fl) != 0U;
+    UPDATE_VEHICLE_SPEED(((float)(fr + rr + rl + fl) * 0.25f) * 0.057f * KPH_TO_MS);
   }
 
   if (msg_matches(msg, MSG_SUBARU_Brake_Status, alt_main_bus)) {
@@ -135,14 +143,23 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits SUBARU_STEERING_LIMITS      = SUBARU_STEERING_LIMITS_GENERATOR(2047, 50, 70);
   const TorqueSteeringLimits SUBARU_GEN2_STEERING_LIMITS = SUBARU_STEERING_LIMITS_GENERATOR(1500, 35, 50);
 
+  // Speed-dependent max_gas for Subaru Global Gen 1 longitudinal:
+  // 3600 up to 15 m/s (33.6 mph), ramping linearly to 5000 at >= 30 m/s (67.1 mph).
+  const struct lookup_t SUBARU_MAX_GAS_LOOKUP = {
+    {15.0f, 30.0f, 30.0f},
+    {3600.0f, 5000.0f, 5000.0f}
+  };
+  const int subaru_max_gas = (int)safety_interpolate(SUBARU_MAX_GAS_LOOKUP, vehicle_speed_ms(safety.vehicle_speed.min));
+
   const LongitudinalLimits SUBARU_LONG_LIMITS = {
     .min_gas = 808,       // appears to be engine braking
-    .max_gas = 3400,      // approx  2 m/s^2 when maxing cruise_rpm and cruise_throttle
-    .inactive_gas = 1818,  // this is zero acceleration
+    .max_gas = subaru_max_gas,
+    .inactive_gas = 1818, // this is zero acceleration
     .max_brake = 600,     // approx -3.5 m/s^2
 
     .min_transmission_rpm = 0,
     .max_transmission_rpm = 3600,
+    .inactive_transmission_rpm = 0,
   };
 
   bool tx = true;
@@ -161,14 +178,17 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
   // check es_distance cruise_throttle limits
   if (msg->addr == MSG_SUBARU_ES_Distance) {
     uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
+    bool cruise_brake_active = GET_BIT(msg, 36U);
     bool cruise_cancel = GET_BIT(msg, 56U);
 
-    // If openpilot is not controlling long, only allow ES_Distance for cruise cancel requests
-    // (when Cruise_Cancel is true, and Cruise_Throttle is inactive), or under ICBM strict
-    // non-button passthrough from Bus 2 ES_Distance with Cruise_Set/Cruise_Resume button edits.
-    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel;
+    // Cancel message is always valid with inactive throttle (1818), Cruise_Cancel=1, and no brake request
+    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel && !cruise_brake_active;
 
-    if (safety_setup.subaru_icbm) {
+    if (safety_setup.subaru_longitudinal) {
+      bool gas_violation = longitudinal_gas_checks((int)cruise_throttle, SUBARU_LONG_LIMITS);
+      bool brake_active_violation = !get_longitudinal_allowed() && cruise_brake_active;
+      violation = !valid_cancel && (gas_violation || brake_active_violation);
+    } else if (safety_setup.subaru_icbm) {
       bool unmodified_passthrough = false;
       bool valid_icbm_btn = false;
       uint8_t tx_btns = msg->data[7] & 0x07U;
@@ -202,6 +222,30 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     } else {
       violation = !valid_cancel;
     }
+  }
+
+  // check es_brake limits when openpilot longitudinal is enabled
+  if (safety_setup.subaru_longitudinal && (msg->addr == MSG_SUBARU_ES_Brake)) {
+    uint32_t brake_pressure = GET_BYTES_LE(msg, 2, 2);
+    uint32_t aeb_status = msg->data[4] & 0x0FU;
+    bool cruise_brake_active = GET_BIT(msg, 38U);
+
+    bool brake_violation = longitudinal_brake_checks((int)brake_pressure, SUBARU_LONG_LIMITS);
+    bool aeb_violation = aeb_status != 0U;
+    bool active_violation = !get_longitudinal_allowed() && cruise_brake_active;
+    violation = brake_violation || aeb_violation || active_violation;
+  }
+
+  // check es_status rpm and hold limits when openpilot longitudinal is enabled
+  if (safety_setup.subaru_longitudinal && (msg->addr == MSG_SUBARU_ES_Status)) {
+    uint32_t cruise_rpm = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
+    bool cruise_hold = GET_BIT(msg, 31U);
+
+    bool rpm_valid = get_longitudinal_allowed() &&
+                     !safety_max_limit_check((int)cruise_rpm, SUBARU_LONG_LIMITS.max_transmission_rpm, SUBARU_LONG_LIMITS.min_transmission_rpm);
+    bool rpm_inactive = (int)cruise_rpm == SUBARU_LONG_LIMITS.inactive_transmission_rpm;
+    bool hold_violation = !get_longitudinal_allowed() && cruise_hold;
+    violation = !(rpm_valid || rpm_inactive) || hold_violation;
   }
 
   if (violation) {
@@ -239,14 +283,24 @@ static safety_config subaru_init(uint16_t param) {
     SUBARU_STOP_AND_GO_TX_MSGS
   };
 
+  static const CanMsg subaru_long_tx_msgs[] = {
+    SUBARU_BASE_TX_MSGS(SUBARU_MAIN_BUS, MSG_SUBARU_ES_LKAS)
+    SUBARU_LONG_TX_MSGS
+  };
+
   const uint16_t SUBARU_PARAM_GEN2 = 1;
+  const uint16_t SUBARU_PARAM_LONG = 2;
 
   safety_setup.subaru_gen2 = GET_FLAG(param, SUBARU_PARAM_GEN2);
+  safety_setup.subaru_longitudinal = GET_FLAG(param, SUBARU_PARAM_LONG) && !safety_setup.subaru_gen2;
 
   subaru_common_init();
 
-  // TODO: re-enable once more work is done on the limits
-  // revert this in the PR that re-enables Subaru longitudinal: https://github.com/commaai/opendbc/pull/3689
+  if (safety_setup.subaru_longitudinal) {
+    // Openpilot longitudinal is mutually exclusive with ICBM and EyeSight Stop-and-Go
+    safety_setup.subaru_icbm = false;
+    safety_setup.subaru_stop_and_go = false;
+  }
 
   safety_config ret;
   if (safety_setup.subaru_gen2) {
@@ -254,6 +308,11 @@ static safety_config subaru_init(uint16_t param) {
       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS)
     };
     ret = BUILD_SAFETY_CFG(subaru_gen2_rx_checks, SUBARU_GEN2_TX_MSGS);
+  } else if (safety_setup.subaru_longitudinal) {
+    static const RxCheck subaru_long_rx_checks[] = {
+      SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
+    };
+    ret = BUILD_SAFETY_CFG(subaru_long_rx_checks, subaru_long_tx_msgs);
   } else if (safety_setup.subaru_icbm) {
     static const RxCheck subaru_icbm_rx_checks[] = {
       SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)

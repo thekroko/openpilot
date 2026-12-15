@@ -51,6 +51,23 @@ class CarControllerParams:
   BRAKE_LOOKUP_BP = [-3.5, 0]
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
+  # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
+  ASCENT_V_BP = [0.0, 5.0, 12.5, 17.5, 22.5, 32.5]
+  ASCENT_THROTTLE_CRUISE_V = [1818, 1950, 2250, 2850, 3040, 3350]
+  ASCENT_RPM_CRUISE_V = [700, 950, 1200, 1580, 1765, 2360]
+
+  ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
+  ASCENT_THROTTLE_GAIN_V = [900.0, 1100.0, 1300.0, 1500.0]
+  ASCENT_RPM_GAIN = 1100.0
+
+  # Keep 50-100 count safety margin below Panda's speed-dependent 3600..5000 limit
+  ASCENT_THROTTLE_MAX_BP = [15.0, 30.0]
+  ASCENT_THROTTLE_MAX_V = [3550, 4900]
+
+  ASCENT_ENGINE_BRAKE_ACCEL = -0.35
+  ASCENT_BRAKE_LOOKUP_BP = [-3.5, ASCENT_ENGINE_BRAKE_ACCEL]
+  ASCENT_BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
+
 
 class SubaruSafetyFlags(IntFlag):
   GEN2 = 1

@@ -43,11 +43,11 @@ jobs:
         run: |
           pytest -v --tb=short opendbc_repo/opendbc/safety/tests/test_subaru.py opendbc_repo/opendbc/safety/tests/test_subaru_preglobal.py
 
-      - name: Run Subaru ICBM controller tests
+      - name: Run Subaru ICBM & longitudinal controller tests
         env:
           PYTHONPATH: ${{ github.workspace }}/opendbc_repo
         run: |
-          pytest -v --tb=short opendbc_repo/opendbc/car/subaru/tests/test_icbm.py
+          pytest -v --tb=short opendbc_repo/opendbc/car/subaru/tests/test_icbm.py opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py
 
       - name: Build & sign panda_h7.bin.signed
         run: |
