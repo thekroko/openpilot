@@ -59,6 +59,12 @@ sections:
       label: 24h
     - value: 1800
       label: 30h (Default)
+  - key: RestoreUserDefaults
+    widget: toggle
+    title: Restore My Defaults
+    description: Toggle ON while offroad to restore your saved Subaru Ascent default settings (resets back to OFF after applying).
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: language
   title: Language
   items:

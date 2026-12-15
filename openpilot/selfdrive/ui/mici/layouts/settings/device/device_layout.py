@@ -22,6 +22,7 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.system.ui.widgets.html_render import HtmlRenderer
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
+from openpilot.sunnypilot.system.user_defaults import apply_user_defaults
 
 
 class ReviewTermsPage(TermsPage, NavScroller):
@@ -339,6 +340,17 @@ class DeviceLayoutMici(NavScroller):
         self._calib_info_btn.refresh()
         self._torque_info_btn.refresh()
 
+    def restore_defaults_callback():
+      applied = apply_user_defaults(ui_state.params, overwrite=True)
+      ui_state.update_params()
+      self._update_toggles()
+      gui_app.push_widget(BigDialog("defaults restored", f"Restored {applied} saved settings."))
+
+    restore_defaults_btn = EngagedConfirmationButton("restore\ndefaults", "restore", gui_app.texture("icons_mici/settings/device/update.png", 64, 64),
+                                                     restore_defaults_callback,
+                                                     description="Restore your saved Subaru Ascent default settings. Does not affect calibration, learned torque, or account keys.")
+    restore_defaults_btn.set_enabled(lambda: ui_state.is_offroad())
+
     reset_calibration_btn = EngagedConfirmationButton("reset calibration", "reset", gui_app.texture("icons_mici/settings/device/lkas.png", 122, 64),
                                                       reset_calibration_callback,
                                                       description="Mount the device within 4° left or right and 5° up or 9° down. openpilot calibrates " +
@@ -391,6 +403,7 @@ class DeviceLayoutMici(NavScroller):
       cabin_cam_btn,
       terms_btn,
       regulatory_btn,
+      restore_defaults_btn,
       reset_calibration_btn,
       reboot_btn,
       self._power_off_btn,

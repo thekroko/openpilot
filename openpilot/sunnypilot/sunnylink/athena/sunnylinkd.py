@@ -37,6 +37,7 @@ from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
+from openpilot.sunnypilot.system.user_defaults import RESTORE_USER_DEFAULTS_KEY, apply_user_defaults
 
 SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnylink.ai')
 
@@ -173,6 +174,8 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
+  if RESTORE_USER_DEFAULTS_KEY not in keys:
+    keys.append(RESTORE_USER_DEFAULTS_KEY)
   return keys
 
 
@@ -215,20 +218,26 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
-    for key in param_keys_validated:
-      value = get_param_as_byte(key)
-      if value is None:
-        value = get_param_as_byte(key, get_default=True)
-      if value is None:
-        param_type = params.get_type(key)
-        value = zero_values.get(param_type.value, b"")
+    for key in params_keys:
+      if key == RESTORE_USER_DEFAULTS_KEY:
+        value = b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key in available_keys:
+        value = get_param_as_byte(key)
+        if value is None:
+          value = get_param_as_byte(key, get_default=True)
+        if value is None:
+          param_type = params.get_type(key)
+          value = zero_values.get(param_type.value, b"")
+        param_type_val = int(params.get_type(key).value)
+      else:
+        continue
 
       params_dict["params"].append({
         "key": key,
         "value": base64.b64encode(gzip.compress(value) if compression else value).decode('utf-8'),
-        "type": int(params.get_type(key).value),
+        "type": param_type_val,
         "is_compressed": compression
       })
 
@@ -247,6 +256,21 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     # disallow modifications to blocked parameters
     if key in BLOCKED_PARAMS:
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
+      continue
+
+    if key == RESTORE_USER_DEFAULTS_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        if raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes'):
+          if params.get_bool("IsOffroad"):
+            restored = apply_user_defaults(params, overwrite=True, bump_version=False)
+            cloudlog.info(f"sunnylinkd.saveParams: restored {restored} user default params")
+          else:
+            cloudlog.warning("sunnylinkd.saveParams: ignored RestoreUserDefaults while onroad")
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.restore_defaults.exception {e}")
       continue
 
     try:
