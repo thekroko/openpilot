@@ -8,6 +8,7 @@ on:
       - "opendbc_repo/opendbc/car/subaru/**"
       - "opendbc_repo/opendbc/sunnypilot/car/subaru/**"
       - "panda/board/**"
+      - "!panda/board/obj/**"
       - ".github/workflows/build_panda.yml"
   workflow_dispatch:
     inputs:
@@ -166,8 +167,8 @@ jobs:
             _panda_build/panda_h7.bin.signed
             _panda_build/version
 
-      - name: Commit rebuilt panda_h7.bin.signed (when requested)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_binary }}
+      - name: Commit rebuilt panda_h7.bin.signed
+        if: ${{ github.ref == 'refs/heads/my-staging' && (github.event_name == 'push' || inputs.commit_binary) }}
         run: |
           cp _panda_build/panda_h7.bin.signed panda/board/obj/panda_h7.bin.signed
           cp _panda_build/version panda/board/obj/version
@@ -175,8 +176,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add panda/board/obj/panda_h7.bin.signed panda/board/obj/version
           if ! git diff --cached --quiet; then
-            git commit -m "panda: rebuild panda_h7.bin.signed via CI"
-            git push
+            git commit -m "panda: rebuild panda_h7.bin.signed via CI [skip ci]"
+            git pull --rebase origin my-staging
+            git push origin HEAD:my-staging
           else
             echo "No changes to panda_h7.bin.signed"
           fi
