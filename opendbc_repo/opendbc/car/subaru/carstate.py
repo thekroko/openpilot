@@ -20,6 +20,8 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
     self.es_distance_seen = False
+    self.brake_status_seen = False
+    self.brake_status_msg = {}
     self.cruise_set_speed_cluster = 0
     self.prev_cruise_buttons = {
       "Cruise_Resume": False,
@@ -41,6 +43,9 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       cp_brakes = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
       ret.brakePressed = cp_brakes.vl["Brake_Status"]["Brake"] == 1
+      self.brake_status_msg = copy.copy(cp_brakes.vl["Brake_Status"])
+      if len(cp_brakes.vl_all["Brake_Status"]["COUNTER"]) > 0:
+        self.brake_status_seen = True
 
     cp_es_distance = cp_alt if self.CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID) else cp_cam
     if not (self.CP.flags & SubaruFlags.HYBRID):

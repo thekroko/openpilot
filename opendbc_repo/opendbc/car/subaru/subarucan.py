@@ -219,6 +219,22 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
   return packer.make_can_msg("ES_Brake", CanBus.main, values)
 
 
+def create_brake_status(packer, frame, brake_status_msg, es_brake):
+  values = {s: brake_status_msg[s] for s in [
+    "CHECKSUM",
+    "Signal1",
+    "ES_Brake",
+    "Signal2",
+    "Brake",
+    "Signal3",
+  ]}
+
+  values["COUNTER"] = frame % 0x10
+  values["ES_Brake"] = int(bool(es_brake))
+
+  return packer.make_can_msg("Brake_Status", CanBus.camera, values)
+
+
 def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cruise_rpm, brake_lights = False, cruise_hold = False):
   values = {s: es_status_msg[s] for s in [
     "CHECKSUM",

@@ -56,6 +56,7 @@
   {MSG_SUBARU_ES_Brake,          SUBARU_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_ES_Distance,       SUBARU_MAIN_BUS, 8, .check_relay = true}, \
   {MSG_SUBARU_ES_Status,         SUBARU_MAIN_BUS, 8, .check_relay = true}, \
+  {MSG_SUBARU_Brake_Status,      SUBARU_CAM_BUS,  8, .check_relay = true}, \
 
 #define SUBARU_STOP_AND_GO_TX_MSGS \
   {MSG_SUBARU_Throttle,          SUBARU_CAM_BUS,  8, .check_relay = true}, \
@@ -132,6 +133,15 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
   if (msg_matches(msg, MSG_SUBARU_Brake_Status, alt_main_bus)) {
     safety.brake_pressed = GET_BIT(msg, 62U);
+    if (safety_setup.subaru_longitudinal) {
+      safety.subaru_brake_status_idx = (safety.subaru_brake_status_idx + 1U) & 3U;
+      for (uint32_t i = 0U; i < 8U; i++) {
+        safety.subaru_brake_status_data[safety.subaru_brake_status_idx][i] = msg->data[i];
+      }
+      if (safety.subaru_brake_status_count < 4U) {
+        safety.subaru_brake_status_count++;
+      }
+    }
   }
 
   if (msg_matches(msg, MSG_SUBARU_Throttle, SUBARU_MAIN_BUS)) {
@@ -246,6 +256,27 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     bool rpm_inactive = (int)cruise_rpm == SUBARU_LONG_LIMITS.inactive_transmission_rpm;
     bool hold_violation = !get_longitudinal_allowed() && cruise_hold;
     violation = !(rpm_valid || rpm_inactive) || hold_violation;
+  }
+
+  // Mirror Bus 0 Brake_Status -> Bus 2 EyeSight with only ES_Brake (bit 58 = byte 7 bit 2) editable
+  if (safety_setup.subaru_longitudinal && (msg->addr == MSG_SUBARU_Brake_Status)) {
+    bool valid_brake_status = false;
+    for (uint8_t slot = 0U; slot < safety.subaru_brake_status_count; slot++) {
+      uint8_t idx = (safety.subaru_brake_status_idx + 4U - slot) & 3U;
+      const uint8_t *rx_data = safety.subaru_brake_status_data[idx];
+      bool match =
+        ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+        (msg->data[2] == rx_data[2]) &&
+        (msg->data[3] == rx_data[3]) &&
+        (msg->data[4] == rx_data[4]) &&
+        (msg->data[5] == rx_data[5]) &&
+        (msg->data[6] == rx_data[6]) &&
+        ((msg->data[7] & 0xFBU) == (rx_data[7] & 0xFBU));
+      if (match) {
+        valid_brake_status = true;
+      }
+    }
+    violation = !valid_brake_status;
   }
 
   if (violation) {
