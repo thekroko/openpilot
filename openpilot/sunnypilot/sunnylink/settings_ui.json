@@ -1362,6 +1362,12 @@
               "description": "When enabled, visual turn indicators are drawn on the HUD."
             },
             {
+              "key": "ShowSpeedLimitSign",
+              "widget": "toggle",
+              "title": "Display Speed Limit Sign",
+              "description": "Show the map speed limit sign at the top of the driving screen. Independent of Speed Limit Assist Mode."
+            },
+            {
               "key": "RoadNameToggle",
               "widget": "toggle",
               "title": "Display Road Name",
