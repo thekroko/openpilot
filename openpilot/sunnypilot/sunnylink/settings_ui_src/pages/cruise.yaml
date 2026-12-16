@@ -62,6 +62,25 @@ sections:
         type: capability
         field: has_longitudinal_control
         equals: true
+  - key: SubaruEyeSightBrakeGuard
+    widget: toggle
+    needs_onroad_cycle: true
+    title: EyeSight Lead-Brake Guard (Alpha Long)
+    description: While using Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight's stereo cameras
+      track a lead car ahead (~1.7 m/s² or harder), while still letting openpilot brake harder for stop signs and keeping
+      factory EyeSight AEB active at all times.
+    visibility:
+    - type: capability
+      field: brand
+      equals: subaru
+    - type: capability
+      field: alpha_long_available
+      equals: true
+    enablement:
+    - $ref: '#/macros/not_engaged'
+    - type: capability
+      field: has_longitudinal_control
+      equals: true
 - id: custom_acc_increments
   title: Custom ACC Speed Intervals
   description: ''

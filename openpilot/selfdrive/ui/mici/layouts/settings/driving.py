@@ -8,6 +8,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
 from openpilot.sunnypilot.system.user_defaults import (
   SHOW_SPEED_LIMIT_SIGN_KEY,
+  SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
   SUBARU_HYBRID_STOP_SIGN_KEY,
   get_subpilot_pref,
   set_subpilot_pref,
@@ -134,6 +135,13 @@ class DrivingLayoutMici(NavScroller):
     super().__init__()
 
     self._subaru_long_mode_toggle = SubaruLongModeToggle(on_change=self._update_toggles)
+    self._eyesight_brake_guard_toggle = BigToggle(
+      "eyesight brake guard",
+      initial_state=bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=ui_state.params, force=True)),
+      toggle_callback=self._on_eyesight_brake_guard_toggle,
+      description="In Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight tracks a lead car " +
+                  "(~1.7 m/s² or harder). Factory EyeSight AEB always remains active.",
+    )
     self._personality_toggle = BigMultiParamToggle("driving personality", "LongitudinalPersonality", ["aggressive", "standard", "relaxed"],
                                                    description="Standard is recommended.\n" +
                                                                "Aggressive follows closer, with firmer gas and braking.\n" +
@@ -160,6 +168,7 @@ class DrivingLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       self._subaru_long_mode_toggle,
+      self._eyesight_brake_guard_toggle,
       self._personality_toggle,
       self._initial_cruise_speed,
       self._speed_limit_toggle,
@@ -177,6 +186,7 @@ class DrivingLayoutMici(NavScroller):
     )
 
     self._subaru_long_mode_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._eyesight_brake_guard_toggle.set_enabled(lambda: not ui_state.engaged)
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
@@ -203,15 +213,25 @@ class DrivingLayoutMici(NavScroller):
   def _on_speed_limit_sign_toggle(self, state: bool):
     set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, state, params=ui_state.params, bump_version=True)
 
+  def _on_eyesight_brake_guard_toggle(self, state: bool):
+    set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, state, params=ui_state.params, bump_version=True)
+    restart_needed_callback()
+
   def _update_toggles(self):
     ui_state.update_params()
     self._subaru_long_mode_toggle.refresh()
+    self._eyesight_brake_guard_toggle.set_checked(bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=ui_state.params, force=True)))
     self._initial_cruise_speed.refresh()
     self._speed_limit_toggle._load_value()
     self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
+      self._eyesight_brake_guard_toggle.set_visible(
+        ui_state.CP.carFingerprint == "SUBARU_ASCENT" and ui_state.has_longitudinal_control
+      )
+    else:
+      self._eyesight_brake_guard_toggle.set_visible(False)
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:

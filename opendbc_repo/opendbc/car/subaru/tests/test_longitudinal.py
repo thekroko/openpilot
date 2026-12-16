@@ -7,6 +7,7 @@ from opendbc.car.subaru.carcontroller import CarController
 from opendbc.car.subaru.carstate import CarState
 from opendbc.car.subaru.interface import CarInterface
 from opendbc.car.subaru.values import CAR, DBC, CanBus, CarControllerParams, SubaruSafetyFlags
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -279,6 +280,65 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
       parsers[Bus.cam].update([(0, [(addr, dat, CanBus.camera)])])
       ret, _ = cs.update(parsers)
       self.assertEqual(ret.cruiseState.standstill, expected_standstill)
+
+  def test_eyesight_lead_brake_guard(self):
+    def _run(ctrl, accel, es_bp, car_follow=1, es_cact=1, es_cba=1):
+      cs = _make_cs(v_ego=20.0)
+      cs.es_distance_msg["Car_Follow"] = car_follow
+      cs.es_brake_msg.update({"Cruise_Activated": es_cact, "Cruise_Brake_Active": es_cba, "Brake_Pressure": es_bp})
+      ctrl.frame = 0
+      act, sends = ctrl.update(_make_cc(long_active=True, accel=accel), SimpleNamespace(), cs, 0)
+      return act, _decode_sends(sends)
+
+    # Disabled when flag is unset: ignores drastic EyeSight ACC lead braking
+    cp_off, cp_sp_off = _make_ascent_cp(alpha_long=True)
+    ctrl_off = CarController(DBC[CAR.SUBARU_ASCENT], cp_off, cp_sp_off)
+    act, vl = _run(ctrl_off, accel=0.2, es_bp=550, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertGreater(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+
+    # Enabled via SubaruFlagsSP.EYESIGHT_BRAKE_GUARD
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    cp_sp.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
+
+    # Open-road downhill windup (Car_Follow=0) is ignored even at bp=511
+    act, vl = _run(ctrl, accel=0.0, es_bp=511, car_follow=0)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
+
+    # Mild lead braking below entry threshold (bp=250 < 360) is ignored
+    act, vl = _run(ctrl, accel=0.0, es_bp=250, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
+
+    # Drastic stereo lead braking (bp=520 >= 360) activates guard, cuts throttle, lights brake lights
+    act, vl = _run(ctrl, accel=0.3, es_bp=520, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 520)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertEqual(vl["ES_Status"]["Cruise_RPM"], 0)
+    self.assertEqual(vl["ES_DashStatus"]["Brake_Lights"], 1)
+    self.assertEqual(act.speed, 1.0)
+
+    # Hysteresis: stays latched down to 250 (>= 180) without chatter
+    act, vl = _run(ctrl, accel=0.0, es_bp=250, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 250)
+    self.assertEqual(act.speed, 1.0)
+
+    # Openpilot stronger braking wins seamlessly over EyeSight
+    act, vl = _run(ctrl, accel=-2.8, es_bp=250, car_follow=1)
+    self.assertGreater(vl["ES_Brake"]["Brake_Pressure"], 500)
+    self.assertEqual(act.speed, 0.0)
+
+    # Clips non-AEB EyeSight request to ASCENT_BRAKE_MAX (safely below Panda 800 cap)
+    act, vl = _run(ctrl, accel=0.0, es_bp=950, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
+    self.assertEqual(act.speed, 1.0)
+
+    # Releases cleanly when es_bp drops below exit floor (150 < 180)
+    act, vl = _run(ctrl, accel=0.0, es_bp=150, car_follow=1)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
 
 
 if __name__ == "__main__":

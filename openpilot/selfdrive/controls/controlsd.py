@@ -65,6 +65,11 @@ class Controls(ControlsExt):
       and not self.CP_SP.pcmCruiseSpeed
       and (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG)
     )
+    self._subaru_es_brake_guard = bool(
+      self.CP.brand == "subaru"
+      and self.CP.openpilotLongitudinalControl
+      and (self.CP_SP.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
+    )
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
@@ -141,15 +146,19 @@ class Controls(ControlsExt):
     if not CC.longActive:
       self.LoC.reset()
 
-    # Keep longitudinal PID integrator zeroed while Subaru Hybrid is in EyeSight PASSTHROUGH
-    hybrid_passthrough = self._subaru_hybrid_long and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 0
-    if hybrid_passthrough:
+    # Keep longitudinal PID integrator zeroed while EyeSight is holding longitudinal control
+    # (Hybrid PASSTHROUGH or Alpha Longitudinal EyeSight Lead-Brake Guard intervention)
+    es_holding_long = (
+      (self._subaru_hybrid_long and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 0)
+      or (self._subaru_es_brake_guard and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 1)
+    )
+    if es_holding_long:
       self.LoC.reset()
 
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
-    if hybrid_passthrough:
+    if es_holding_long:
       self.LoC.reset()
 
     # Steering PID loop and lateral MPC
