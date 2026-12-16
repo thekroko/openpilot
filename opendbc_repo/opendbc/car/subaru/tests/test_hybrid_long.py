@@ -238,6 +238,23 @@ class TestSubaruHybridStopSign(unittest.TestCase):
     ctrl.update(_make_cc(long_active=False, accel=0.0), _make_cc_sp(), cs_brk, 0)
     self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
 
+  def test_stale_bus2_dropout_resets_hybrid_and_stops_tx(self):
+    ctrl = _make_hybrid_ctrl()
+    for i in range(HYBRID_ENTRY_CONFIRM_TICKS):
+      ctrl.frame = i * 5
+      ctrl.update(_make_cc(accel=-1.2), _make_cc_sp(), _make_cs(v_ego=10.0), 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.OVERRIDE)
+
+    # Bus 2 ES_Distance goes stale -> immediately resets to PASSTHROUGH and emits no 0x220/0x221/0x222
+    cs_stale = _make_cs(v_ego=10.0, bs_es_brk=1)
+    cs_stale.es_distance_seen = False
+    ctrl.frame = 100
+    _, sends = ctrl.update(_make_cc(accel=-1.2), _make_cc_sp(), cs_stale, 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
+    self.assertEqual([a for a, _, b in sends if b == CanBus.main and a in (0x220, 0x221, 0x222)], [])
+    # 0x13c on camera bus passes genuine VDC ES_Brake=1 after reset
+    self.assertEqual(_decode_cam(sends)["Brake_Status"]["ES_Brake"], 1)
+
 
 if __name__ == "__main__":
   unittest.main()

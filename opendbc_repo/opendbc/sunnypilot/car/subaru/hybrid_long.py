@@ -100,7 +100,11 @@ class SubaruHybridLongController:
     if not self.hybrid_enabled:
       return can_sends
 
-    stock_aeb_active = int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+    es_brake_fresh = bool(getattr(CS, "es_brake_seen", CS.es_distance_seen))
+    stock_aeb_active = es_brake_fresh and int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+
+    if not CS.es_distance_seen:
+      self._reset_hybrid()
 
     # 50 Hz: Bus 0 -> Bus 2 Brake_Status mirror (mask ES_Brake only while overriding, genuine VDC otherwise)
     if frame % 2 == 0 and CS.brake_status_seen:

@@ -355,6 +355,10 @@ typedef struct {
 
   // sunnypilot
   int gas_interceptor_prev;
+  uint32_t subaru_es_distance_ts[2];
+  uint32_t subaru_brake_status_ts[4];
+  uint32_t subaru_es_brake_ts[2];
+  uint32_t subaru_es_status_ts[2];
   uint8_t subaru_es_distance_count;
   uint8_t subaru_es_distance_idx;
   uint8_t subaru_es_distance_data[2][8];

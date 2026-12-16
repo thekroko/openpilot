@@ -10,6 +10,9 @@ from opendbc.sunnypilot.car.subaru.mads import MadsCarState
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarState
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 
+# 250 ms staleness limit at 100 Hz (matches Panda SUBARU_RX_RING_MAX_AGE_US)
+RX_STALE_FRAMES = 25
+
 
 class CarState(CarStateBase, MadsCarState, SnGCarState):
   def __init__(self, CP, CP_SP):
@@ -20,7 +23,11 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
+    self._es_distance_age = RX_STALE_FRAMES + 1
+    self._es_brake_age = RX_STALE_FRAMES + 1
+    self._brake_status_age = RX_STALE_FRAMES + 1
     self.es_distance_seen = False
+    self.es_brake_seen = False
     self.brake_status_seen = False
     self.brake_status_msg = {}
     self.cruise_set_speed_cluster = 0
@@ -46,7 +53,10 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       ret.brakePressed = cp_brakes.vl["Brake_Status"]["Brake"] == 1
       self.brake_status_msg = copy.copy(cp_brakes.vl["Brake_Status"])
       if len(cp_brakes.vl_all["Brake_Status"]["COUNTER"]) > 0:
-        self.brake_status_seen = True
+        self._brake_status_age = 0
+      elif self._brake_status_age <= RX_STALE_FRAMES:
+        self._brake_status_age += 1
+      self.brake_status_seen = self._brake_status_age <= RX_STALE_FRAMES
 
     cp_es_distance = cp_alt if self.CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID) else cp_cam
     if not (self.CP.flags & SubaruFlags.HYBRID):
@@ -146,6 +156,11 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
       self.es_lkas_state_msg = copy.copy(cp_cam.vl["ES_LKAS_State"])
       self.es_brake_msg = copy.copy(cp_es_brake.vl["ES_Brake"])
+      if len(cp_es_brake.vl_all["ES_Brake"]["COUNTER"]) > 0:
+        self._es_brake_age = 0
+      elif self._es_brake_age <= RX_STALE_FRAMES:
+        self._es_brake_age += 1
+      self.es_brake_seen = self._es_brake_age <= RX_STALE_FRAMES
 
       # TODO: Hybrid cars don't have ES_Distance, need a replacement
       if not (self.CP.flags & SubaruFlags.HYBRID):
@@ -159,7 +174,10 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     if not (self.CP.flags & SubaruFlags.HYBRID):
       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
       if len(cp_es_distance.vl_all["ES_Distance"]["COUNTER"]) > 0:
-        self.es_distance_seen = True
+        self._es_distance_age = 0
+      elif self._es_distance_age <= RX_STALE_FRAMES:
+        self._es_distance_age += 1
+      self.es_distance_seen = self._es_distance_age <= RX_STALE_FRAMES
 
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
