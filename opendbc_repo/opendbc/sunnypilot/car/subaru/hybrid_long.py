@@ -211,7 +211,8 @@ class SubaruHybridLongController:
 
     can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, True, True, cmd_rpm,
                                                 cmd_brk >= 70, cmd_hold))
-    can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk))
+    can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk,
+                                               allow_stock_aeb=es_brake_fresh))
     can_sends.append(subarucan.create_es_distance(packer, frame // 5, CS.es_distance_msg, 0, False,
                                                   True, cmd_brk > 0, cmd_thr))
     self.hybrid_braking = cmd_brk >= 70

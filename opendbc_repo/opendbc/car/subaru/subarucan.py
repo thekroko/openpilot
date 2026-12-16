@@ -195,7 +195,7 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
   return packer.make_can_msg("ES_DashStatus", CanBus.main, values)
 
 
-def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brake_value):
+def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brake_value, allow_stock_aeb = True):
   values = {s: es_brake_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -210,7 +210,7 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
 
   values["COUNTER"] = frame % 0x10
 
-  if long_enabled and int(es_brake_msg.get("AEB_Status", 0)) == 0:
+  if long_enabled and (not allow_stock_aeb or int(es_brake_msg.get("AEB_Status", 0)) == 0):
     values["Cruise_Brake_Fault"] = 0
     values["AEB_Status"] = 0
     values["Cruise_Activated"] = long_active
