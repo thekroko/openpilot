@@ -9,13 +9,14 @@ on:
       - "opendbc_repo/opendbc/sunnypilot/car/subaru/**"
       - "panda/board/**"
       - "!panda/board/obj/**"
+      - "openpilot/common/version.h"
       - ".github/workflows/build_panda.yml"
   workflow_dispatch:
     inputs:
       commit_binary:
         description: "Commit rebuilt panda_h7.bin.signed back to branch"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
