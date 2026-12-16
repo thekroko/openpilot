@@ -1,7 +1,7 @@
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigToggle, BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigToggle, BigParamControl, BigMultiToggle, BigMultiParamToggle
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -14,6 +14,99 @@ from openpilot.sunnypilot.system.user_defaults import (
 )
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
+SUBARU_LONG_MODES = ["None (ACC)", "ICBM", "ICBM+S", "Alpha"]
+_LONG_DEPENDENT_PARAMS = ("CustomAccIncrementsEnabled", "SmartCruiseControlVision", "SmartCruiseControlMap")
+
+
+class SubaruLongModeToggle(BigMultiToggle):
+  def __init__(self, on_change=None):
+    self._on_change = on_change
+    self._stashed_long_prefs: dict[str, bool] | None = None
+    super().__init__(
+      "long mode",
+      list(SUBARU_LONG_MODES),
+      select_callback=self._apply_mode,
+      description="Cycle Subaru longitudinal mode:\n" +
+                  "None (ACC): Stock EyeSight ACC only.\n" +
+                  "ICBM: Stock EyeSight ACC + cruise button control (SCC-V/M, SLA).\n" +
+                  "ICBM+S: Stock EyeSight + ICBM + stop-sign/red-light override.\n" +
+                  "Alpha: Full openpilot longitudinal + factory EyeSight AEB.",
+    )
+    self.refresh()
+
+  def clear_stash(self):
+    self._stashed_long_prefs = None
+
+  def _available_options(self) -> list[str]:
+    CP = ui_state.CP
+    if CP is None or CP.brand != "subaru":
+      return []
+    is_ascent = CP.carFingerprint == "SUBARU_ASCENT"
+    icbm_avail = is_ascent or (ui_state.CP_SP is not None and ui_state.CP_SP.intelligentCruiseButtonManagementAvailable)
+    alpha_avail = CP.alphaLongitudinalAvailable and not ui_state.is_release
+
+    opts = ["None (ACC)"]
+    if icbm_avail:
+      opts.append("ICBM")
+      if is_ascent:
+        opts.append("ICBM+S")
+    if alpha_avail:
+      opts.append("Alpha")
+    return opts
+
+  def _read_mode(self) -> str:
+    params = ui_state.params
+    if "Alpha" in self._options and params.get_bool("AlphaLongitudinalEnabled"):
+      return "Alpha"
+    if "ICBM" in self._options and params.get_bool("IntelligentCruiseButtonManagement"):
+      if "ICBM+S" in self._options and bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True)):
+        return "ICBM+S"
+      return "ICBM"
+    return "None (ACC)"
+
+  def refresh(self):
+    opts = self._available_options()
+    if len(opts) > 1:
+      self._options = opts
+      self.set_visible(True)
+      self.set_value(self._read_mode())
+    else:
+      self.set_visible(False)
+
+  def _apply_mode(self, mode: str):
+    params = ui_state.params
+
+    if mode == "None (ACC)":
+      # Preserve SCC-V/M & custom ACC prefs if the user is just tapping past None (ACC) to ICBM/ICBM+S
+      if self._stashed_long_prefs is None:
+        cur = {k: params.get_bool(k) for k in _LONG_DEPENDENT_PARAMS}
+        if any(cur.values()):
+          self._stashed_long_prefs = cur
+      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
+      params.put_bool("IntelligentCruiseButtonManagement", False, block=True)
+      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
+    elif mode == "ICBM":
+      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
+      params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
+      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
+    elif mode == "ICBM+S":
+      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
+      params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
+      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, True, params=params, bump_version=True)
+    elif mode == "Alpha":
+      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
+      params.put_bool("IntelligentCruiseButtonManagement", False, block=True)
+      params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+
+    if mode != "None (ACC)" and self._stashed_long_prefs:
+      for k, v in self._stashed_long_prefs.items():
+        if v:
+          params.put_bool(k, True, block=True)
+      self._stashed_long_prefs = None
+
+    restart_needed_callback()
+    if self._on_change is not None:
+      self._on_change()
 
 
 class SpeedLimitModeToggle(BigMultiParamToggle):
@@ -40,6 +133,7 @@ class DrivingLayoutMici(NavScroller):
   def __init__(self):
     super().__init__()
 
+    self._subaru_long_mode_toggle = SubaruLongModeToggle(on_change=self._update_toggles)
     self._personality_toggle = BigMultiParamToggle("driving personality", "LongitudinalPersonality", ["aggressive", "standard", "relaxed"],
                                                    description="Standard is recommended.\n" +
                                                                "Aggressive follows closer, with firmer gas and braking.\n" +
@@ -53,13 +147,6 @@ class DrivingLayoutMici(NavScroller):
       description="Show or hide the map speed limit sign on the driving screen.\n" +
                   "Independent of Speed Limit Assist Mode (synced with sunnylink Visuals).",
     )
-    self._hybrid_stop_sign_toggle = BigToggle(
-      "hybrid stop-sign icbm",
-      initial_state=bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=ui_state.params, force=True)),
-      toggle_callback=self._on_hybrid_stop_sign_toggle,
-      description="Keep stock EyeSight ACC + ICBM + AEB for normal driving, and temporarily override braking/throttle " +
-                  "only at residential stop signs and red lights (mutually exclusive with Alpha Longitudinal).",
-    )
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -72,11 +159,11 @@ class DrivingLayoutMici(NavScroller):
 
 
     self._scroller.add_widgets([
+      self._subaru_long_mode_toggle,
       self._personality_toggle,
       self._initial_cruise_speed,
       self._speed_limit_toggle,
       self._speed_limit_sign_toggle,
-      self._hybrid_stop_sign_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -89,8 +176,8 @@ class DrivingLayoutMici(NavScroller):
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
+    self._subaru_long_mode_toggle.set_enabled(lambda: not ui_state.engaged)
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
-    self._hybrid_stop_sign_toggle.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
     if ui_state.params.get_bool("ShowDebugInfo"):
@@ -110,29 +197,21 @@ class DrivingLayoutMici(NavScroller):
 
   def show_event(self):
     super().show_event()
+    self._subaru_long_mode_toggle.clear_stash()
     self._update_toggles()
 
   def _on_speed_limit_sign_toggle(self, state: bool):
     set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, state, params=ui_state.params, bump_version=True)
 
-  def _on_hybrid_stop_sign_toggle(self, state: bool):
-    set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, state, params=ui_state.params, bump_version=True)
-    if state:
-      ui_state.params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
-    restart_needed_callback()
-
   def _update_toggles(self):
     ui_state.update_params()
+    self._subaru_long_mode_toggle.refresh()
     self._initial_cruise_speed.refresh()
     self._speed_limit_toggle._load_value()
     self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))
-    self._hybrid_stop_sign_toggle.set_checked(bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=ui_state.params, force=True)))
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
-      self._hybrid_stop_sign_toggle.set_visible(ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control)
-    else:
-      self._hybrid_stop_sign_toggle.set_visible(False)
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:

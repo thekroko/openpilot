@@ -16,7 +16,8 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `0.11.x`) tail
   - Verbatim Bus 2 EyeSight AEB passthrough in Panda + controller preserves factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy).
 - **Subaru Global Gen 1 ICBM & Hybrid Stop-Sign Mode**:
   - Full `0x221` Intelligent Cruise Button Management (ICBM) for stock EyeSight ACC (unlocking SCC-V, SCC-M, and Speed Limit Assist) with ECM button sync for Subaru's native short/long press increments.
-  - Optional gated **Hybrid Stop-Sign ICBM** mode (*Settings → Driving → `hybrid stop-sign icbm`*, off by default): runs stock EyeSight ACC + ICBM + AEB for highway/lead driving, temporarily overrides braking/throttle for residential stop signs/red lights with bumpless handback, and displays a top-right `ES`/`OP` HUD pill plus synced cluster brake lights.
+  - Optional gated **Hybrid Stop-Sign ICBM** (`ICBM+S`) mode: runs stock EyeSight ACC + ICBM + AEB for highway/lead driving, temporarily overrides braking/throttle for residential stop signs/red lights with bumpless handback, and displays a top-right `ES`/`OP` HUD pill plus synced cluster brake lights.
+  - Quick-cycle **Subaru Longitudinal Mode** selector (*Settings → Driving → `long mode`*, first entry) to switch cleanly between `None (ACC)`, `ICBM`, `ICBM+S`, and `Alpha`.
 - **Subaru Safety, MADS & Calibration Reliability**:
   - Fixed Subaru MADS ↔ Panda lateral state-desync (`LKAS Fault` / `Cruise Fault`) in both Panda `subaru.h` and `mads.py`.
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).

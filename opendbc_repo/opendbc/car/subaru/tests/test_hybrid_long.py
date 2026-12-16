@@ -141,6 +141,18 @@ class TestSubaruHybridStopSign(unittest.TestCase):
       ctrl.update(_make_cc(accel=-1.5, lead_visible=True), _make_cc_sp(), _make_cs(v_ego=10.0), 0)
     self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
 
+    # Normal cruise speed-overshoot floor (A_CRUISE_MIN = -0.50) must NOT trigger OVERRIDE
+    for i in range(10):
+      ctrl.frame = (20 + i) * 5
+      ctrl.update(_make_cc(accel=-0.50), _make_cc_sp(), _make_cs(v_ego=12.0), 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
+
+    # Genuine e2e stop-sign braking (-0.60 < HYBRID_ENTRY_ACCEL = -0.55) triggers OVERRIDE after debounce
+    for i in range(HYBRID_ENTRY_CONFIRM_TICKS):
+      ctrl.frame = (30 + i) * 5
+      ctrl.update(_make_cc(accel=-0.60), _make_cc_sp(), _make_cs(v_ego=12.0), 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.OVERRIDE)
+
   def test_stop_sign_override_standstill_and_bumpless_blend_back(self):
     ctrl = _make_hybrid_ctrl()
     tick = 0
