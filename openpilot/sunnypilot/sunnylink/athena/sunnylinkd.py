@@ -308,10 +308,12 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
         if compression:
           raw = gzip.decompress(raw)
         enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
-        set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, enabled, params=params, bump_version=False)
-        if enabled:
-          params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
-        params.put_bool("OnroadCycleRequested", True, block=True)
+        if params.get_bool("IsOffroad"):
+          set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, enabled, params=params, bump_version=False)
+          if enabled:
+            params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
+        else:
+          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruHybridStopSign while onroad")
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.subaru_hybrid_stop_sign.exception {e}")
       continue
@@ -322,8 +324,10 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
         if compression:
           raw = gzip.decompress(raw)
         enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
-        set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, enabled, params=params, bump_version=False)
-        params.put_bool("OnroadCycleRequested", True, block=True)
+        if params.get_bool("IsOffroad"):
+          set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, enabled, params=params, bump_version=False)
+        else:
+          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruEyeSightBrakeGuard while onroad")
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.subaru_eyesight_brake_guard.exception {e}")
       continue

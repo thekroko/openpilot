@@ -58,6 +58,7 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
     # Do not disable openpilot on Eyesight Soft Disable, if openpilot is controlling long
     values["Cruise_Soft_Disable"] = 0
     values["Cruise_Fault"] = 0
+    values["Cruise_EPB"] = 0
 
     values["Cruise_Brake_Active"] = brake_cmd
 
