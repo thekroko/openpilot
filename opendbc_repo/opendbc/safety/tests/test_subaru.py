@@ -208,6 +208,13 @@ class TestSubaruGen1TorqueIcbmSafety(TestSubaruGen1TorqueStockLongitudinalSafety
     self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
     self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2905, Cruise_Resume=1)))
 
+    # Stale Bus 2 ES_Distance (>250 ms) must expire and be blocked even for verbatim passthrough
+    self.safety.set_timer(200000)
+    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910)))
+    self.safety.set_timer(260000)
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910)))
+    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
+
 
 class TestSubaruGen1TorqueIcbmStopAndGoSafety(TestSubaruGen1TorqueIcbmSafety):
   _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO
@@ -329,6 +336,60 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
                                                              {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_EPB": 1})))
 
+  def test_forged_set_resume_blocked_and_fresh_driver_press_allowed(self):
+    # Forged Cruise_Set / Cruise_Resume must be blocked both disengaged and engaged when Bus 2 didn't press them
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      for btn in ("Cruise_Set", "Cruise_Resume"):
+        self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                                  {"Cruise_Throttle": self.INACTIVE_GAS, btn: 1})))
+        self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                                  {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Cancel": 1, btn: 1})))
+
+    # Receive genuine Bus 2 driver press (Cruise_Resume=1) at t=1_000_000 us
+    self.safety.set_timer(1000000)
+    self.assertTrue(self._rx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_CAM_BUS,
+                                                             {"Cruise_Throttle": 1818, "Cruise_Resume": 1})))
+    # Mirroring Cruise_Resume=1 works within 250 ms (even disengaged to engage ACC); forging Cruise_Set=1 stays blocked
+    self.safety.set_controls_allowed(False)
+    self.safety.set_timer(1200000)
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                             {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Resume": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                              {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Set": 1})))
+    # After 250 ms without fresh Bus 2 RX, buffered driver press expires and is blocked
+    self.safety.set_timer(1260000)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                              {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Resume": 1})))
+
+  def test_ring_buffer_freshness_expiry_and_wraparound(self):
+    def make_es_brake(bus, bp=1500, aeb=8, cba=1, cbl=1):
+      return self.packer.make_can_msg_safety("ES_Brake", bus, {
+        "Brake_Pressure": bp, "AEB_Status": aeb, "Cruise_Brake_Active": cba, "Cruise_Brake_Lights": cbl,
+      })
+
+    def make_bs(bus, es_brk=0):
+      return self.packer.make_can_msg_safety("Brake_Status", bus, {
+        "Signal1": 0x123456789, "ES_Brake": es_brk, "Signal2": 4, "Brake": 0, "Signal3": 0,
+      })
+
+    # Verify 32-bit microsecond timer wraparound works within 250 ms and expires past 250 ms
+    self.safety.set_timer(0xFFFFFE00)
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS)))
+    self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, es_brk=1)))
+
+    # 768 us later across uint32 wraparound -> fresh and allowed
+    self.safety.set_timer(0x00000100)
+    self.safety.set_controls_allowed(False)
+    self.assertTrue(self._tx(make_es_brake(SUBARU_MAIN_BUS)))
+    self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+
+    # >250 ms later -> expired and blocked (no stuck AEB or stale Brake_Status replay)
+    self.safety.set_timer(260000)
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS)))
+    self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+
   def test_brake_status_es_brake_mirror_safety(self):
     def make_bs(bus, **overrides):
       vals = {"Signal1": 0x123456789, "ES_Brake": 0, "Signal2": 4, "Brake": 0, "Signal3": 0}
@@ -429,6 +490,13 @@ class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafet
     self.safety.set_controls_allowed(True)
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Resume": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 1, "Cruise_Resume": 1})))
+
+    # After 250 ms without fresh Bus 2 RX, all three Hybrid passthrough rings expire and block stale replay
+    self.safety.set_timer(260000)
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
 
 
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):

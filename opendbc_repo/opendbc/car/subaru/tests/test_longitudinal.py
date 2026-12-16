@@ -359,6 +359,61 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
+  def test_stale_bus2_blocks_alpha_long_tx_and_aeb_guard(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    cp_sp.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+
+    # Before first Bus 2 ES_Distance arrives (or after >250 ms dropout), Alpha Long must not send 0x220/0x221/0x222
+    cs_unseen = _make_cs(v_ego=20.0)
+    cs_unseen.es_distance_seen = False
+    cs_unseen.es_brake_seen = False
+    ctrl.frame = 0
+    _, sends = ctrl.update(_make_cc(long_active=True, accel=0.2), SimpleNamespace(), cs_unseen, 0)
+    self.assertEqual([a for a, _, b in sends if b == CanBus.main and a in (0x220, 0x221, 0x222)], [])
+
+    # Stale ES_Brake must never trigger EyeSight Lead-Brake Guard or stale AEB
+    cs_stale_brk = _make_cs(v_ego=20.0)
+    cs_stale_brk.es_distance_seen = True
+    cs_stale_brk.es_brake_seen = False
+    cs_stale_brk.es_distance_msg["Car_Follow"] = 1
+    cs_stale_brk.es_brake_msg.update({"Cruise_Activated": 1, "Cruise_Brake_Active": 1, "Brake_Pressure": 600})
+    ctrl.frame = 0
+    act, sends_brk = ctrl.update(_make_cc(long_active=True, accel=0.2), SimpleNamespace(), cs_stale_brk, 0)
+    vl = _decode_sends(sends_brk)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
+
+  def test_carstate_rx_freshness_expiry(self):
+    from opendbc.car.subaru.carstate import RX_STALE_FRAMES
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    cs = CarState(cp, cp_sp)
+    parsers = CarState.get_can_parsers(cp, cp_sp)
+    cs.update(parsers)  # subscribe lazy CANParser signals
+    self.assertFalse(cs.es_distance_seen)
+    self.assertFalse(cs.es_brake_seen)
+    self.assertFalse(cs.brake_status_seen)
+
+    packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
+    a_d, d_d, _ = packer.make_can_msg("ES_Distance", CanBus.camera, {"COUNTER": 1})
+    a_b, d_b, _ = packer.make_can_msg("ES_Brake", CanBus.camera, {"COUNTER": 1})
+    a_s, d_s, _ = packer.make_can_msg("Brake_Status", CanBus.main, {"COUNTER": 1})
+    parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera)])])
+    parsers[Bus.pt].update([(0, [(a_s, d_s, CanBus.main)])])
+    cs.update(parsers)
+    self.assertTrue(cs.es_distance_seen)
+    self.assertTrue(cs.es_brake_seen)
+    self.assertTrue(cs.brake_status_seen)
+
+    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all three expire to False
+    for _ in range(RX_STALE_FRAMES + 1):
+      parsers[Bus.cam].update([(0, [])])
+      parsers[Bus.pt].update([(0, [])])
+      cs.update(parsers)
+    self.assertFalse(cs.es_distance_seen)
+    self.assertFalse(cs.es_brake_seen)
+    self.assertFalse(cs.brake_status_seen)
+
 
 if __name__ == "__main__":
   unittest.main()

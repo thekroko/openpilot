@@ -40,6 +40,9 @@
 #define SUBARU_ALT_BUS  1U
 #define SUBARU_CAM_BUS  2U
 
+// Maximum age (us) of buffered Bus 2 / Bus 0 frames allowed for verbatim passthrough or button mirroring
+#define SUBARU_RX_RING_MAX_AGE_US 250000U
+
 #define SUBARU_BASE_TX_MSGS(alt_bus, lkas_msg) \
   {(lkas_msg),                   SUBARU_MAIN_BUS, 8, .check_relay = true},  \
   {MSG_SUBARU_ES_DashStatus,     SUBARU_MAIN_BUS, 8, .check_relay = true},  \
@@ -75,6 +78,7 @@
 
 #define SUBARU_LONG_RX_CHECKS \
   {.msg = {{MSG_SUBARU_ES_Brake,        SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+  {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 #define SUBARU_HYBRID_RX_CHECKS \
   {.msg = {{MSG_SUBARU_ES_Brake,        SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -111,8 +115,10 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
     safety.mads_button_press = (lkas_hud >= 1) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED;
   }
 
-  if ((safety_setup.subaru_icbm || safety_setup.subaru_hybrid_long) && msg_matches(msg, MSG_SUBARU_ES_Distance, SUBARU_CAM_BUS)) {
+  if ((safety_setup.subaru_icbm || safety_setup.subaru_longitudinal || safety_setup.subaru_hybrid_long) &&
+      msg_matches(msg, MSG_SUBARU_ES_Distance, SUBARU_CAM_BUS)) {
     safety.subaru_es_distance_idx = (safety.subaru_es_distance_idx + 1U) & 1U;
+    safety.subaru_es_distance_ts[safety.subaru_es_distance_idx] = safety_ts;
     for (uint32_t i = 0U; i < 8U; i++) {
       safety.subaru_es_distance_data[safety.subaru_es_distance_idx][i] = msg->data[i];
     }
@@ -123,6 +129,7 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
   if ((safety_setup.subaru_longitudinal || safety_setup.subaru_hybrid_long) && msg_matches(msg, MSG_SUBARU_ES_Brake, SUBARU_CAM_BUS)) {
     safety.subaru_es_brake_idx = (safety.subaru_es_brake_idx + 1U) & 1U;
+    safety.subaru_es_brake_ts[safety.subaru_es_brake_idx] = safety_ts;
     for (uint32_t i = 0U; i < 8U; i++) {
       safety.subaru_es_brake_data[safety.subaru_es_brake_idx][i] = msg->data[i];
     }
@@ -133,6 +140,7 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
   if (safety_setup.subaru_hybrid_long && msg_matches(msg, MSG_SUBARU_ES_Status, SUBARU_CAM_BUS)) {
     safety.subaru_es_status_idx = (safety.subaru_es_status_idx + 1U) & 1U;
+    safety.subaru_es_status_ts[safety.subaru_es_status_idx] = safety_ts;
     for (uint32_t i = 0U; i < 8U; i++) {
       safety.subaru_es_status_data[safety.subaru_es_status_idx][i] = msg->data[i];
     }
@@ -163,6 +171,7 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
     safety.brake_pressed = GET_BIT(msg, 62U);
     if (safety_setup.subaru_longitudinal || safety_setup.subaru_hybrid_long) {
       safety.subaru_brake_status_idx = (safety.subaru_brake_status_idx + 1U) & 3U;
+      safety.subaru_brake_status_ts[safety.subaru_brake_status_idx] = safety_ts;
       for (uint32_t i = 0U; i < 8U; i++) {
         safety.subaru_brake_status_data[safety.subaru_brake_status_idx][i] = msg->data[i];
       }
@@ -221,16 +230,28 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     bool cruise_brake_active = GET_BIT(msg, 36U);
     bool cruise_epb = GET_BIT(msg, 38U);
     bool cruise_cancel = GET_BIT(msg, 56U);
+    uint8_t tx_set_res = msg->data[7] & 0x06U;
     bool epb_violation = cruise_epb && safety.vehicle_moving;
 
-    // Cancel message is always valid with inactive throttle (1818), Cruise_Cancel=1, and no brake/EPB request
-    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel && !cruise_brake_active && !cruise_epb;
+    // Cancel message is always valid with inactive throttle (1818), Cruise_Cancel=1, and no brake/EPB/SET/RES request
+    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel && !cruise_brake_active && !cruise_epb && (tx_set_res == 0U);
 
     bool valid_long = false;
     if (subaru_long_or_hybrid) {
       bool gas_violation = longitudinal_gas_checks((int)cruise_throttle, SUBARU_LONG_LIMITS);
       bool brake_active_violation = !get_longitudinal_allowed() && cruise_brake_active;
-      valid_long = !gas_violation && !brake_active_violation && !epb_violation;
+      // Never allow forged Cruise_Set/Cruise_Resume under valid_long; only allow mirroring a fresh Bus 2 driver press
+      bool set_res_allowed = (tx_set_res == 0U);
+      if (!set_res_allowed) {
+        for (uint8_t slot = 0U; slot < safety.subaru_es_distance_count; slot++) {
+          uint8_t idx = (safety.subaru_es_distance_idx + 2U - slot) & 1U;
+          bool fresh = safety_get_ts_elapsed(safety_ts, safety.subaru_es_distance_ts[idx]) <= SUBARU_RX_RING_MAX_AGE_US;
+          if (fresh && ((safety.subaru_es_distance_data[idx][7] & 0x06U) == tx_set_res)) {
+            set_res_allowed = true;
+          }
+        }
+      }
+      valid_long = !gas_violation && !brake_active_violation && !epb_violation && set_res_allowed;
     }
 
     bool valid_icbm = false;
@@ -239,10 +260,12 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
       bool valid_icbm_btn = false;
       uint8_t tx_btns = msg->data[7] & 0x07U;
 
-      // Match against the latest or immediately preceding Bus 2 ES_Distance frame (2-slot ring
-      // absorbs 100 Hz <-> 20 Hz scheduling jitter without allowing any forged non-button signal).
+      // Match against a fresh (<250 ms) Bus 2 ES_Distance frame in the 2-slot ring
       for (uint8_t slot = 0U; slot < safety.subaru_es_distance_count; slot++) {
         uint8_t idx = (safety.subaru_es_distance_idx + 2U - slot) & 1U;
+        if (safety_get_ts_elapsed(safety_ts, safety.subaru_es_distance_ts[idx]) > SUBARU_RX_RING_MAX_AGE_US) {
+          continue;
+        }
         const uint8_t *rx_data = safety.subaru_es_distance_data[idx];
         bool passthrough_match =
           ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
@@ -275,12 +298,15 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     uint32_t aeb_status = msg->data[4] & 0x0FU;
     bool cruise_brake_active = GET_BIT(msg, 38U);
 
-    // Allow verbatim Bus 2 EyeSight passthrough: always for AEB (aeb_status != 0),
+    // Allow fresh (<250 ms) verbatim Bus 2 EyeSight passthrough: always for AEB (aeb_status != 0),
     // and for all stock EyeSight braking under hybrid mode.
     bool stock_brake_passthrough = false;
     if ((aeb_status != 0U) || safety_setup.subaru_hybrid_long) {
       for (uint8_t slot = 0U; slot < safety.subaru_es_brake_count; slot++) {
         uint8_t idx = (safety.subaru_es_brake_idx + 2U - slot) & 1U;
+        if (safety_get_ts_elapsed(safety_ts, safety.subaru_es_brake_ts[idx]) > SUBARU_RX_RING_MAX_AGE_US) {
+          continue;
+        }
         const uint8_t *rx_data = safety.subaru_es_brake_data[idx];
         bool rx_aeb_ok = safety_setup.subaru_hybrid_long || ((rx_data[4] & 0x0FU) != 0U);
         bool match =
@@ -313,6 +339,9 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     if (safety_setup.subaru_hybrid_long) {
       for (uint8_t slot = 0U; slot < safety.subaru_es_status_count; slot++) {
         uint8_t idx = (safety.subaru_es_status_idx + 2U - slot) & 1U;
+        if (safety_get_ts_elapsed(safety_ts, safety.subaru_es_status_ts[idx]) > SUBARU_RX_RING_MAX_AGE_US) {
+          continue;
+        }
         const uint8_t *rx_data = safety.subaru_es_status_data[idx];
         bool match =
           ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
@@ -335,11 +364,14 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     violation = !stock_status_passthrough && (!(rpm_valid || rpm_inactive) || hold_violation);
   }
 
-  // Mirror Bus 0 Brake_Status -> Bus 2 EyeSight with only ES_Brake (bit 58 = byte 7 bit 2) editable
+  // Mirror fresh (<250 ms) Bus 0 Brake_Status -> Bus 2 EyeSight with only ES_Brake (bit 58 = byte 7 bit 2) editable
   if (subaru_long_or_hybrid && (msg->addr == MSG_SUBARU_Brake_Status)) {
     bool valid_brake_status = false;
     for (uint8_t slot = 0U; slot < safety.subaru_brake_status_count; slot++) {
       uint8_t idx = (safety.subaru_brake_status_idx + 4U - slot) & 3U;
+      if (safety_get_ts_elapsed(safety_ts, safety.subaru_brake_status_ts[idx]) > SUBARU_RX_RING_MAX_AGE_US) {
+        continue;
+      }
       const uint8_t *rx_data = safety.subaru_brake_status_data[idx];
       bool match =
         ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
@@ -410,6 +442,7 @@ static safety_config subaru_init(uint16_t param) {
     safety_setup.subaru_hybrid_long = false;
     safety_setup.subaru_stop_and_go = false;
   } else if (safety_setup.subaru_gen2) {
+    safety_setup.subaru_icbm = false;
     safety_setup.subaru_hybrid_long = false;
   } else if (safety_setup.subaru_hybrid_long) {
     safety_setup.subaru_stop_and_go = false;

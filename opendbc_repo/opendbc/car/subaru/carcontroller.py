@@ -117,8 +117,9 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         can_sends.append(subarucan.create_preglobal_es_distance(self.packer, cruise_button, CS.es_distance_msg))
 
     else:
+      es_brake_fresh = bool(getattr(CS, "es_brake_seen", CS.es_distance_seen))
       stock_aeb_active = bool(self.CP.openpilotLongitudinalControl and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) and
-                              int(CS.es_brake_msg.get("AEB_Status", 0)) != 0)
+                              es_brake_fresh and int(CS.es_brake_msg.get("AEB_Status", 0)) != 0)
       if stock_aeb_active and CC.longActive:
         # Never fight live factory EyeSight AEB with throttle
         cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
@@ -128,6 +129,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       elif (self.CP.openpilotLongitudinalControl
             and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT)
             and (self.CP_SP.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
+            and es_brake_fresh
+            and CS.es_distance_seen
             and CC.longActive):
         es_activated = bool(CS.es_brake_msg.get("Cruise_Activated", 0))
         es_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
@@ -169,7 +172,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
           es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
           can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam))
 
-        if self.frame % 5 == 0:
+        if self.frame % 5 == 0 and (CS.es_distance_seen or bool(self.CP.flags & SubaruFlags.DISABLE_EYESIGHT)):
           can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,
                                                       self.CP.openpilotLongitudinalControl, CC.longActive, cruise_rpm,
                                                       (cruise_brake >= 70) or stock_aeb_active, cruise_hold))
