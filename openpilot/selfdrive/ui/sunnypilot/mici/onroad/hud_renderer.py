@@ -21,8 +21,8 @@ TORQUE_ICON_SIZE = 20
 TORQUE_RING_RADIUS = 16.0
 TORQUE_RING_THICKNESS = 2.5
 
-SPEED_LIMIT_W = 48
-SPEED_LIMIT_H = 56
+SPEED_LIMIT_W = 76
+SPEED_LIMIT_H = 88
 SPEED_LIMIT_TOP_Y = 8
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
 SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
@@ -80,10 +80,10 @@ class HudRendererSP(HudRenderer):
     has_limit = False
     if ui_state.received_since_started("longitudinalPlanSP"):
       resolver = ui_state.sm["longitudinalPlanSP"].speedLimit.resolver
-      if resolver.speedLimitValid or resolver.speedLimitLastValid:
-        self._speed_limit = resolver.speedLimitLast * speed_conv
-        self._speed_limit_final = resolver.speedLimitFinalLast * speed_conv
-        self._speed_limit_valid = bool(resolver.speedLimitValid)
+      if resolver.speedLimitValid and resolver.speedLimit > 0:
+        self._speed_limit = resolver.speedLimit * speed_conv
+        self._speed_limit_final = resolver.speedLimitFinal * speed_conv
+        self._speed_limit_valid = True
         has_limit = round(self._speed_limit) > 0
     if not has_limit and ui_state.received_since_started("liveMapDataSP"):
       lmd = ui_state.sm["liveMapDataSP"]
@@ -139,28 +139,28 @@ class HudRendererSP(HudRenderer):
     cx = rect.x + rect.width / 2
 
     if ui_state.is_metric:
-      radius = 25.0
+      radius = 38.0
       cy = rect.y + SPEED_LIMIT_TOP_Y + radius
       rl.draw_circle(int(cx), int(cy + 2), radius, shadow)
       rl.draw_circle(int(cx), int(cy), radius, white)
-      rl.draw_ring(rl.Vector2(cx, cy), radius - 5.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
-      font_size = 20 if len(limit_str) >= 3 else 24
+      rl.draw_ring(rl.Vector2(cx, cy), radius - 7.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
+      font_size = 34 if len(limit_str) >= 3 else 44
       _draw_text_centered(self._font_bold, limit_str, font_size, cx, cy, txt_color)
     else:
       x = cx - SPEED_LIMIT_W / 2
       y = rect.y + SPEED_LIMIT_TOP_Y
       shadow_rect = rl.Rectangle(x, y + 2, SPEED_LIMIT_W, SPEED_LIMIT_H)
       sign_rect = rl.Rectangle(x, y, SPEED_LIMIT_W, SPEED_LIMIT_H)
-      inner_rect = rl.Rectangle(x + 3, y + 3, SPEED_LIMIT_W - 6, SPEED_LIMIT_H - 6)
+      inner_rect = rl.Rectangle(x + 4, y + 4, SPEED_LIMIT_W - 8, SPEED_LIMIT_H - 8)
 
-      rl.draw_rectangle_rounded(shadow_rect, 0.24, 8, shadow)
-      rl.draw_rectangle_rounded(sign_rect, 0.24, 8, white)
-      rl.draw_rectangle_rounded_lines_ex(inner_rect, 0.18, 8, 1.5, black)
+      rl.draw_rectangle_rounded(shadow_rect, 0.22, 8, shadow)
+      rl.draw_rectangle_rounded(sign_rect, 0.22, 8, white)
+      rl.draw_rectangle_rounded_lines_ex(inner_rect, 0.16, 8, 2.5, black)
 
-      _draw_text_centered(self._font_semi_bold, "SPEED", 9, cx, y + 11, black)
-      _draw_text_centered(self._font_semi_bold, "LIMIT", 9, cx, y + 20, black)
-      font_size = 20 if len(limit_str) >= 3 else 25
-      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 39, txt_color)
+      _draw_text_centered(self._font_semi_bold, "SPEED", 13, cx, y + 16, black)
+      _draw_text_centered(self._font_semi_bold, "LIMIT", 13, cx, y + 29, black)
+      font_size = 34 if len(limit_str) >= 3 else 46
+      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 61, txt_color)
 
   def _draw_torque_uncalibrated_icon(self, rect: rl.Rectangle) -> None:
     visible = self._show_torque_uncalibrated and self._can_draw_top_icons
