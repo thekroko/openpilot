@@ -178,7 +178,8 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
                                                       (cruise_brake >= 70) or stock_aeb_active, cruise_hold))
 
           can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg,
-                                                     self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake))
+                                                     self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake,
+                                                     allow_stock_aeb=es_brake_fresh))
 
           can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, 0, pcm_cancel_cmd,
                                                         self.CP.openpilotLongitudinalControl,

@@ -372,15 +372,16 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     _, sends = ctrl.update(_make_cc(long_active=True, accel=0.2), SimpleNamespace(), cs_unseen, 0)
     self.assertEqual([a for a, _, b in sends if b == CanBus.main and a in (0x220, 0x221, 0x222)], [])
 
-    # Stale ES_Brake must never trigger EyeSight Lead-Brake Guard or stale AEB
+    # Stale ES_Brake must never trigger EyeSight Lead-Brake Guard or stale AEB passthrough
     cs_stale_brk = _make_cs(v_ego=20.0)
     cs_stale_brk.es_distance_seen = True
     cs_stale_brk.es_brake_seen = False
     cs_stale_brk.es_distance_msg["Car_Follow"] = 1
-    cs_stale_brk.es_brake_msg.update({"Cruise_Activated": 1, "Cruise_Brake_Active": 1, "Brake_Pressure": 600})
+    cs_stale_brk.es_brake_msg.update({"AEB_Status": 8, "Cruise_Activated": 1, "Cruise_Brake_Active": 1, "Brake_Pressure": 1500})
     ctrl.frame = 0
     act, sends_brk = ctrl.update(_make_cc(long_active=True, accel=0.2), SimpleNamespace(), cs_stale_brk, 0)
     vl = _decode_sends(sends_brk)
+    self.assertEqual(vl["ES_Brake"]["AEB_Status"], 0)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
