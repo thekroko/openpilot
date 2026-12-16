@@ -9,6 +9,8 @@
 
 Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailored for the **2020 Subaru Ascent (Global Gen 1, Comma 4)**. Install URL: `installer.comma.ai/thekroko/subpilot`.
 
+**[View actual diff vs. `sunnypilot/staging`](https://github.com/thekroko/openpilot/compare/sunnypilot:staging...subpilot)** *(GitHub's fork banner compares against unbuilt `master`; `subpilot` is based on prebuilt `sunnypilot/staging` snapshots so updates install without on-device compiling).*
+
 ### Summary of Changes vs. `sunnypilot/staging`
 - **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Driving → `long mode` = `Alpha`*):
   - Empirically calibrated speed-compensated throttle, CVT RPM, and hydraulic brake maps for the 4,500 lb Ascent, with speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `Brake_Pressure` max 800).
