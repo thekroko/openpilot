@@ -415,6 +415,49 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.es_brake_seen)
     self.assertFalse(cs.brake_status_seen)
 
+  def test_carstate_cruise_distance_bar_sync(self):
+    packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
+
+    def _send_dist(cs_obj, parsers_obj, dist, counter):
+      addr, dat, _ = packer.make_can_msg("ES_DashStatus", CanBus.camera, {"Cruise_Distance": dist, "COUNTER": counter % 16})
+      parsers_obj[Bus.cam].update([(0, [(addr, dat, CanBus.camera)])])
+      cs_obj.update(parsers_obj)
+      return cs_obj.consume_cruise_distance_personality()
+
+    # Disabled when openpilotLongitudinalControl is False (Stock ACC / ICBM / ICBM+S)
+    cp_off, cp_sp_off = _make_ascent_cp(alpha_long=False)
+    cs_off = CarState(cp_off, cp_sp_off)
+    parsers_off = CarState.get_can_parsers(cp_off, cp_sp_off)
+    cs_off.update(parsers_off)
+    self.assertIsNone(_send_dist(cs_off, parsers_off, 1, 1))
+    self.assertIsNone(_send_dist(cs_off, parsers_off, 3, 2))
+
+    # Enabled in Alpha Longitudinal: 1->Aggressive(0), 2->Standard(1), 3/4->Relaxed(2); 0 (Main OFF) ignored
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    cs = CarState(cp, cp_sp)
+    parsers = CarState.get_can_parsers(cp, cp_sp)
+    cs.update(parsers)  # subscribe lazy signals; no RX yet -> None
+    self.assertIsNone(cs.consume_cruise_distance_personality())
+
+    # Cruise Main OFF (dist=0) ignored
+    self.assertIsNone(_send_dist(cs, parsers, 0, 1))
+    # Initial sync to 1 bar -> Aggressive (0), consumed once
+    self.assertEqual(_send_dist(cs, parsers, 1, 2), 0)
+    self.assertIsNone(cs.consume_cruise_distance_personality())
+    # Steady 1 bar -> no re-trigger (preserves UI overrides)
+    self.assertIsNone(_send_dist(cs, parsers, 1, 3))
+    # Distance Up: 1 -> 2 -> 3 -> 4
+    self.assertEqual(_send_dist(cs, parsers, 2, 4), 1)
+    self.assertEqual(_send_dist(cs, parsers, 3, 5), 2)
+    self.assertEqual(_send_dist(cs, parsers, 4, 6), 2)
+    # Cruise Main OFF (0) then back ON at 4 -> preserves prev_cruise_distance=4, no re-trigger
+    self.assertIsNone(_send_dist(cs, parsers, 0, 7))
+    self.assertIsNone(_send_dist(cs, parsers, 4, 8))
+    # Distance Down: 4 -> 3 -> 2 -> 1
+    self.assertEqual(_send_dist(cs, parsers, 3, 9), 2)
+    self.assertEqual(_send_dist(cs, parsers, 2, 10), 1)
+    self.assertEqual(_send_dist(cs, parsers, 1, 11), 0)
+
 
 if __name__ == "__main__":
   unittest.main()

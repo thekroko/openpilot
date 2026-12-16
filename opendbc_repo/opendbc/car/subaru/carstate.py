@@ -13,6 +13,14 @@ from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 # 250 ms staleness limit at 100 Hz (matches Panda SUBARU_RX_RING_MAX_AGE_US)
 RX_STALE_FRAMES = 25
 
+# Map Subaru EyeSight ES_DashStatus.Cruise_Distance bars (1..4) directly to openpilot LongitudinalPersonality (0..2)
+CRUISE_DISTANCE_TO_PERSONALITY = {
+  1: 0,  # 1 bar -> Aggressive
+  2: 1,  # 2 bars -> Standard
+  3: 2,  # 3 bars -> Relaxed
+  4: 2,  # 4 bars -> Relaxed
+}
+
 
 class CarState(CarStateBase, MadsCarState, SnGCarState):
   def __init__(self, CP, CP_SP):
@@ -31,11 +39,18 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.brake_status_seen = False
     self.brake_status_msg = {}
     self.cruise_set_speed_cluster = 0
+    self.prev_cruise_distance = 0
+    self._pending_personality: int | None = None
     self.prev_cruise_buttons = {
       "Cruise_Resume": False,
       "Cruise_Set": False,
       "Cruise_Cancel": False,
     }
+
+  def consume_cruise_distance_personality(self) -> int | None:
+    personality = self._pending_personality
+    self._pending_personality = None
+    return personality
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
@@ -180,6 +195,12 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       self.es_distance_seen = self._es_distance_age <= RX_STALE_FRAMES
 
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
+    if self.CP.openpilotLongitudinalControl and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      if len(cp_cam.vl_all["ES_DashStatus"]["COUNTER"]) > 0:
+        cur_dist = int(self.es_dashstatus_msg.get("Cruise_Distance", 0))
+        if cur_dist in CRUISE_DISTANCE_TO_PERSONALITY and cur_dist != self.prev_cruise_distance:
+          self.prev_cruise_distance = cur_dist
+          self._pending_personality = CRUISE_DISTANCE_TO_PERSONALITY[cur_dist]
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
 

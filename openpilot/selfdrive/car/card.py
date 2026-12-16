@@ -194,6 +194,13 @@ class Car:
     CS, CS_SP = self.CI.update(can_list)
     CS_SP = convert_to_capnp(CS_SP)
 
+    if self.CP.openpilotLongitudinalControl:
+      consume_personality = getattr(self.CI.CS, "consume_cruise_distance_personality", None)
+      if consume_personality is not None:
+        new_personality = consume_personality()
+        if new_personality is not None:
+          self.params.put("LongitudinalPersonality", new_personality)
+
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
 
