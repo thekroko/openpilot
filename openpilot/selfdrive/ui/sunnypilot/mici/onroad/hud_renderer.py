@@ -58,6 +58,7 @@ class HudRendererSP(HudRenderer):
     self._hybrid_badge_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
     self._hybrid_state: int = 0
     self._hybrid_mode_active: bool = False
+    self._es_guard_active: bool = False
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -99,10 +100,19 @@ class HudRendererSP(HudRenderer):
       cp is not None and cp.brand == "subaru" and not cp.openpilotLongitudinalControl
       and cp_sp is not None and (cp_sp.flags & SubaruFlagsSP.HYBRID_LONG)
     )
+    es_guard_enabled = bool(
+      cp is not None and cp.brand == "subaru" and cp.openpilotLongitudinalControl
+      and cp_sp is not None and (cp_sp.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
+    )
     if self._hybrid_mode_active and ui_state.received_since_started("carOutput"):
       self._hybrid_state = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed))
+      self._es_guard_active = False
+    elif es_guard_enabled and ui_state.received_since_started("carOutput"):
+      self._hybrid_state = 0
+      self._es_guard_active = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed)) == 1
     else:
       self._hybrid_state = 0
+      self._es_guard_active = False
 
   def _draw_speed_limit(self, rect: rl.Rectangle) -> None:
     mode = ui_state.speed_limit_mode
@@ -175,7 +185,7 @@ class HudRendererSP(HudRenderer):
     rl.draw_texture_ex(self._txt_torque_wheel, icon_pos, 0.0, 1.0, rl.Color(255, 255, 255, int(230 * alpha)))
 
   def _draw_hybrid_badge(self, rect: rl.Rectangle) -> None:
-    visible = self._hybrid_mode_active and self._can_draw_top_icons
+    visible = (self._hybrid_mode_active or self._es_guard_active) and self._can_draw_top_icons
     alpha = self._hybrid_badge_alpha_filter.update(1.0 if visible else 0.0)
     if alpha < 1e-2:
       return
@@ -185,7 +195,12 @@ class HudRendererSP(HudRenderer):
     cy = rect.y + 26
     pill = rl.Rectangle(cx - HYBRID_PILL_W / 2, cy - HYBRID_PILL_H / 2, HYBRID_PILL_W, HYBRID_PILL_H)
 
-    if self._hybrid_state == 1:  # OVERRIDE (openpilot braking/stopping/launching)
+    if self._es_guard_active:  # Alpha Longitudinal EyeSight stereo lead-brake guard intervening
+      bg = rl.fade(SPEED_LIMIT_RED, 0.92 * alpha)
+      border = rl.Color(255, 255, 255, int(230 * alpha))
+      txt_color = rl.Color(255, 255, 255, int(255 * alpha))
+      label = "ES"
+    elif self._hybrid_state == 1:  # OVERRIDE (openpilot braking/stopping/launching)
       bg = rl.fade(HYBRID_OP_BLUE, 0.90 * alpha)
       border = rl.Color(255, 255, 255, int(220 * alpha))
       txt_color = rl.Color(255, 255, 255, int(255 * alpha))

@@ -40,6 +40,7 @@ from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import genera
 from openpilot.sunnypilot.system.user_defaults import (
   RESTORE_USER_DEFAULTS_KEY,
   SHOW_SPEED_LIMIT_SIGN_KEY,
+  SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
   SUBARU_HYBRID_STOP_SIGN_KEY,
   apply_user_defaults,
   get_subpilot_pref,
@@ -181,7 +182,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  for virtual_key in (RESTORE_USER_DEFAULTS_KEY, SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY):
+  for virtual_key in (RESTORE_USER_DEFAULTS_KEY, SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY):
     if virtual_key not in keys:
       keys.append(virtual_key)
   return keys
@@ -236,6 +237,9 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key == SUBARU_HYBRID_STOP_SIGN_KEY:
         value = b"1" if get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True) else b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
+        value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key in available_keys:
         value = get_param_as_byte(key)
@@ -310,6 +314,18 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
         params.put_bool("OnroadCycleRequested", True, block=True)
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.subaru_hybrid_stop_sign.exception {e}")
+      continue
+
+    if key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, enabled, params=params, bump_version=False)
+        params.put_bool("OnroadCycleRequested", True, block=True)
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.subaru_eyesight_brake_guard.exception {e}")
       continue
 
     try:

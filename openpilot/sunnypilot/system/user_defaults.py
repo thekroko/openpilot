@@ -19,10 +19,12 @@ from openpilot.common.swaglog import cloudlog
 RESTORE_USER_DEFAULTS_KEY = "RestoreUserDefaults"
 SHOW_SPEED_LIMIT_SIGN_KEY = "ShowSpeedLimitSign"
 SUBARU_HYBRID_STOP_SIGN_KEY = "SubaruHybridStopSign"
+SUBARU_EYESIGHT_BRAKE_GUARD_KEY = "SubaruEyeSightBrakeGuard"
 
 SUBPILOT_PREFS_DEFAULTS: dict[str, Any] = {
   SHOW_SPEED_LIMIT_SIGN_KEY: True,
   SUBARU_HYBRID_STOP_SIGN_KEY: False,
+  SUBARU_EYESIGHT_BRAKE_GUARD_KEY: True,
 }
 
 _PREFS_CACHE: dict[str, Any] = {}
