@@ -316,7 +316,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     act, vl = _run(ctrl, accel=0.3, es_bp=520, car_follow=1)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 520)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
-    self.assertEqual(vl["ES_Status"]["Cruise_RPM"], 0)
+    self.assertEqual(vl["ES_Status"]["Cruise_RPM"], CarControllerParams.RPM_INACTIVE)
     self.assertEqual(vl["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(act.speed, 1.0)
 

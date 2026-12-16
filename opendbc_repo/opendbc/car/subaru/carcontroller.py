@@ -94,6 +94,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       cruise_brake = CarControllerParams.BRAKE_MIN
 
     # *** alerts and pcm cancel ***
+    es_guard_applied = False
     if self.CP.flags & SubaruFlags.PREGLOBAL:
       if self.frame % 5 == 0:
         # 1 = main, 2 = set shallow, 3 = set deep, 4 = resume shallow, 5 = resume deep
@@ -116,7 +117,6 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     else:
       stock_aeb_active = bool(self.CP.openpilotLongitudinalControl and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) and
                               int(CS.es_brake_msg.get("AEB_Status", 0)) != 0)
-      es_guard_applied = False
       if stock_aeb_active and CC.longActive:
         # Never fight live factory EyeSight AEB with throttle
         cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
