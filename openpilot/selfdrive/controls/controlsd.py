@@ -12,6 +12,7 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
@@ -58,6 +59,12 @@ class Controls(ControlsExt):
     self.calibrated_pose: Pose | None = None
 
     self.LoC = LongControl(self.CP, self.CP_SP)
+    self._subaru_hybrid_long = bool(
+      self.CP.brand == "subaru"
+      and not self.CP.openpilotLongitudinalControl
+      and not self.CP_SP.pcmCruiseSpeed
+      and (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG)
+    )
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
@@ -134,9 +141,16 @@ class Controls(ControlsExt):
     if not CC.longActive:
       self.LoC.reset()
 
+    # Keep longitudinal PID integrator zeroed while Subaru Hybrid is in EyeSight PASSTHROUGH
+    hybrid_passthrough = self._subaru_hybrid_long and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 0
+    if hybrid_passthrough:
+      self.LoC.reset()
+
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
+    if hybrid_passthrough:
+      self.LoC.reset()
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage

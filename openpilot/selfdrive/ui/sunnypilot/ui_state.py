@@ -167,7 +167,10 @@ class UIStateSP:
     CP_SP_bytes = self.params.get("CarParamsSPPersistent")
     if CP_SP_bytes is not None:
       self.CP_SP = messaging.log_from_bytes(CP_SP_bytes, custom.CarParamsSP)
-      self.has_icbm = self.CP_SP.intelligentCruiseButtonManagementAvailable and self.params.get_bool("IntelligentCruiseButtonManagement")
+      icbm_avail = self.CP_SP.intelligentCruiseButtonManagementAvailable or (
+        self.CP is not None and self.CP.carFingerprint == "SUBARU_ASCENT"
+      )
+      self.has_icbm = icbm_avail and self.params.get_bool("IntelligentCruiseButtonManagement")
 
     self._enforce_constraints()
     source = get_active_source(chestnut=self.chestnut_present, chestnut_active=self.chestnut_active,
@@ -243,7 +246,10 @@ class UIStateSP:
 
     # ICBM: clear if not available or if full longitudinal control is active
     if self.CP_SP is not None:
-      if not self.CP_SP.intelligentCruiseButtonManagementAvailable or has_long:
+      icbm_avail = self.CP_SP.intelligentCruiseButtonManagementAvailable or (
+        CP is not None and CP.carFingerprint == "SUBARU_ASCENT"
+      )
+      if not icbm_avail or has_long:
         self.params.remove("IntelligentCruiseButtonManagement")
         self.has_icbm = False
     else:

@@ -24,7 +24,7 @@ class HybridState(IntEnum):
 
 # Entry/exit thresholds (20 Hz ticks)
 HYBRID_MAX_ENTRY_SPEED_MS = 16.5   # ~37 mph: residential/local stop-sign roads, never highway
-HYBRID_ENTRY_ACCEL = -0.65         # m/s^2 e2e braking threshold when EyeSight is not braking
+HYBRID_ENTRY_ACCEL = -0.55         # m/s^2 e2e braking threshold (below A_CRUISE_MIN=-0.50; safe with PASSTHROUGH ui reset)
 HYBRID_ENTRY_CONFIRM_TICKS = 4     # 200 ms debounce at 20 Hz
 HYBRID_RELEASE_ACCEL = -0.15       # m/s^2 no longer braking
 HYBRID_RELEASE_CONFIRM_TICKS = 20  # 1.0 s clear launch before blending back to EyeSight

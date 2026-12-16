@@ -120,7 +120,10 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertTrue(cp_on.alphaLongitudinalAvailable)
     self.assertTrue(cp_on.openpilotLongitudinalControl)
     self.assertTrue(cp_on.safetyConfigs[0].safetyParam & SubaruSafetyFlags.LONG.value)
-    self.assertFalse(cp_sp_on.intelligentCruiseButtonManagementAvailable)
+    # Hardware ICBM capability stays advertised so UI can switch back from Alpha -> ICBM;
+    # runtime mutual exclusion keeps pcmCruiseSpeed=True and ICBM inactive when Alpha is enabled.
+    self.assertTrue(cp_sp_on.intelligentCruiseButtonManagementAvailable)
+    self.assertTrue(cp_sp_on.pcmCruiseSpeed)
     self.assertAlmostEqual(cp_on.longitudinalActuatorDelay, 0.5)
     self.assertGreater(max(cp_on.longitudinalTuning.kiV), 0.0)
 
