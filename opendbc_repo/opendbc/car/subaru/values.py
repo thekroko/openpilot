@@ -65,8 +65,11 @@ class CarControllerParams:
   ASCENT_THROTTLE_MAX_BP = [15.0, 30.0]
   ASCENT_THROTTLE_MAX_V = [3550, 4900]
 
-  # Measured ~225 Brake_Pressure per m/s^2 on 4500 lb Ascent (780 = -3.5 m/s^2, margin under Panda 800)
+  # Grade-compensated 2020 Ascent hydraulic brake curve (soft below ~320 BP, strong bite above ~400 BP -> 600 BP = -3.5 m/s^2)
+  # ASCENT_BRAKE_MAX (780) remains the hard safety ceiling below Panda's 800 cap (used by EyeSight Lead-Brake Guard)
   ASCENT_BRAKE_MAX = 780
+  ASCENT_BRAKE_BP = [-3.5, -1.5]
+  ASCENT_BRAKE_V = [600, 320]
   ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0]
   ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25]
   ASCENT_STANDSTILL_MIN_BRAKE = 260

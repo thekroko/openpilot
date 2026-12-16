@@ -43,8 +43,8 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
   if long_state == LongCtrlState.stopping:
     apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
     apply_rpm = CarControllerParams.RPM_INACTIVE
-    apply_brake = int(round(np.interp(accel, [-3.5, 0.0],
-                                      [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
+    apply_brake = int(round(np.interp(accel, [*CarControllerParams.ASCENT_BRAKE_BP, 0.0],
+                                      [*CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
     if standstill:
       apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
       cruise_hold = True
@@ -60,8 +60,8 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
                                          [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
     apply_rpm = int(round(np.interp(accel, [eb_accel, 0.0],
                                     [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
-    apply_brake = int(round(np.interp(accel, [-3.5, eb_accel],
-                                      [CarControllerParams.ASCENT_BRAKE_MAX, CarControllerParams.BRAKE_MIN])))
+    apply_brake = int(round(np.interp(accel, [*CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
+                                      [*CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
 
   cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
   cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))

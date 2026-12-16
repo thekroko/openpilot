@@ -185,7 +185,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     vl_brk = self._step_long(_make_cc(long_active=True, accel=-1.5), _make_cs(v_ego=20.0))
     self.assertEqual(vl_brk["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
     self.assertEqual(vl_brk["ES_Distance"]["Cruise_Brake_Active"], 1)
-    self.assertGreater(vl_brk["ES_Brake"]["Brake_Pressure"], 280)
+    self.assertEqual(vl_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[1])
     self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Active"], 1)
     self.assertEqual(vl_brk["ES_Brake"]["Cruise_Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Brake"]["AEB_Status"], 0)
@@ -193,9 +193,9 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_brk["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
 
-    # Full emergency braking stays within Ascent Panda 800 limit (780 ceiling)
+    # Full emergency braking maps to calibrated 600 BP (-3.5 m/s^2) and stays safely within Panda 800 cap
     vl_max_brk = self._step_long(_make_cc(long_active=True, accel=-3.5), _make_cs(v_ego=20.0))
-    self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
+    self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[0])
 
   def test_brake_status_mirrors_eyesight_brake_active_to_cam_bus(self):
     cp, cp_sp = _make_ascent_cp(alpha_long=True)
@@ -345,7 +345,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
 
     # Openpilot stronger braking wins seamlessly over EyeSight
     act, vl = _run(ctrl, accel=-2.8, es_bp=250, car_follow=1)
-    self.assertGreater(vl["ES_Brake"]["Brake_Pressure"], 500)
+    self.assertGreater(vl["ES_Brake"]["Brake_Pressure"], 450)
     self.assertEqual(act.speed, 0.0)
 
     # Clips non-AEB EyeSight request to ASCENT_BRAKE_MAX (safely below Panda 800 cap) after ramp
