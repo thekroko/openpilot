@@ -7,7 +7,7 @@
 >
 > **Do not install or run this unless you fully understand the code and accept complete responsibility for vehicle safety.** Always keep your hands on the wheel, eyes on the road, and foot ready to brake at all times. **NO WARRANTY OF ANY KIND IS PROVIDED** — you assume all risk of property damage, injury, or death.
 
-Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `0.11.x`) tailored for the **2020 Subaru Ascent (Global Gen 1, Comma 4)**. Install URL: `installer.comma.ai/thekroko/subpilot`.
+Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailored for the **2020 Subaru Ascent (Global Gen 1, Comma 4)**. Install URL: `installer.comma.ai/thekroko/subpilot`.
 
 ### Summary of Changes vs. `sunnypilot/staging`
 - **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Driving → `long mode` = `Alpha`*):
