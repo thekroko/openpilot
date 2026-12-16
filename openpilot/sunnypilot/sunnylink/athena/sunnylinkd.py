@@ -239,7 +239,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
         value = b"1" if get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
-        value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=params, force=True) else b"0"
+        value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key in available_keys:
         value = get_param_as_byte(key)

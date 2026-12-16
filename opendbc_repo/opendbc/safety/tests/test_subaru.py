@@ -316,6 +316,19 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
                                             {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Cancel": 1, "Cruise_Brake_Active": 0})
       self.assertTrue(self._tx(msg))
 
+  def test_cruise_epb_blocked_while_moving(self):
+    self.safety.set_controls_allowed(True)
+    # Moving: Cruise_EPB=1 must be blocked for both long and cancel frames
+    self._rx(self._speed_msg(10.0))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                              {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_EPB": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                              {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Cancel": 1, "Cruise_EPB": 1})))
+    # Standstill: Cruise_EPB=1 allowed under valid_long
+    self._rx(self._speed_msg(0.0))
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS,
+                                                             {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_EPB": 1})))
+
   def test_brake_status_es_brake_mirror_safety(self):
     def make_bs(bus, **overrides):
       vals = {"Signal1": 0x123456789, "ES_Brake": 0, "Signal2": 4, "Brake": 0, "Signal3": 0}

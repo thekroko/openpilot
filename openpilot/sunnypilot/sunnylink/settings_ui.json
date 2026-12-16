@@ -654,7 +654,7 @@
               ],
               "enablement": [
                 {
-                  "type": "not_engaged"
+                  "type": "offroad_only"
                 },
                 {
                   "type": "not",
@@ -671,7 +671,7 @@
               "widget": "toggle",
               "needs_onroad_cycle": true,
               "title": "EyeSight Lead-Brake Guard (Alpha Long)",
-              "description": "While using Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight's stereo cameras track a lead car ahead (~1.7 m/s² or harder), while still letting openpilot brake harder for stop signs and keeping factory EyeSight AEB active at all times.",
+              "description": "While using Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight's stereo cameras track a lead car ahead (~2.1 m/s² or harder, ramped), while still letting openpilot brake harder for stop signs and keeping factory EyeSight AEB active at all times.",
               "visibility": [
                 {
                   "type": "capability",
@@ -686,7 +686,7 @@
               ],
               "enablement": [
                 {
-                  "type": "not_engaged"
+                  "type": "offroad_only"
                 },
                 {
                   "type": "capability",
