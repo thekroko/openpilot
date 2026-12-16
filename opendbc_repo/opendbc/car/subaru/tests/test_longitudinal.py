@@ -261,7 +261,16 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["AEB_Status"], 8)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 1500)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 1)
+    self.assertEqual(vl["ES_Status"]["Brake_Lights"], 1)
     self.assertEqual(vl["ES_DashStatus"]["Brake_Lights"], 1)
+    # Disengaged AEB still lights ES_Status and ES_DashStatus brake lights
+    ctrl.frame = 0
+    _, can_sends_dis = ctrl.update(_make_cc(long_active=False, accel=0.0), SimpleNamespace(), cs, 0)
+    vl_dis = _decode_sends(can_sends_dis)
+    self.assertEqual(vl_dis["ES_Brake"]["AEB_Status"], 8)
+    self.assertEqual(vl_dis["ES_Status"]["Brake_Lights"], 1)
+    self.assertEqual(vl_dis["ES_DashStatus"]["Brake_Lights"], 1)
     # Bus 2 0x13c passes real VDC ES_Brake=1 during AEB
     cam_msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.camera]
     parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50)], CanBus.camera)
@@ -307,20 +316,26 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
-    # Mild lead braking below entry threshold (bp=250 < 360) is ignored
-    act, vl = _run(ctrl, accel=0.0, es_bp=250, car_follow=1)
+    # Mild/moderate lead braking below entry threshold (bp=400 < 450) is ignored
+    act, vl = _run(ctrl, accel=0.0, es_bp=400, car_follow=1)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
-    # Drastic stereo lead braking (bp=520 >= 360) activates guard, cuts throttle, lights brake lights
+    # Drastic stereo lead braking (bp=520 >= 450) latches guard and ramps smoothly (+120/tick) instead of jolting
     act, vl = _run(ctrl, accel=0.3, es_bp=520, car_follow=1)
-    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 520)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 120)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
     self.assertEqual(vl["ES_Status"]["Cruise_RPM"], CarControllerParams.RPM_INACTIVE)
     self.assertEqual(vl["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(act.speed, 1.0)
 
-    # Hysteresis: stays latched down to 250 (>= 180) without chatter
+    # Continues ramping smoothly up to full 520 across 20 Hz ticks (120 -> 240 -> 360 -> 480 -> 520)
+    for expected in (240, 360, 480, 520):
+      act, vl = _run(ctrl, accel=0.3, es_bp=520, car_follow=1)
+      self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], expected)
+      self.assertEqual(act.speed, 1.0)
+
+    # Hysteresis: tracks downward immediately and stays latched down to 250 (>= 180) without chatter
     act, vl = _run(ctrl, accel=0.0, es_bp=250, car_follow=1)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 250)
     self.assertEqual(act.speed, 1.0)
@@ -330,8 +345,9 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertGreater(vl["ES_Brake"]["Brake_Pressure"], 500)
     self.assertEqual(act.speed, 0.0)
 
-    # Clips non-AEB EyeSight request to ASCENT_BRAKE_MAX (safely below Panda 800 cap)
-    act, vl = _run(ctrl, accel=0.0, es_bp=950, car_follow=1)
+    # Clips non-AEB EyeSight request to ASCENT_BRAKE_MAX (safely below Panda 800 cap) after ramp
+    for _ in range(5):
+      act, vl = _run(ctrl, accel=0.0, es_bp=950, car_follow=1)
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
     self.assertEqual(act.speed, 1.0)
 

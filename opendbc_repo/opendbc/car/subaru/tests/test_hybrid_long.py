@@ -210,6 +210,34 @@ class TestSubaruHybridStopSign(unittest.TestCase):
     self.assertEqual(_decode_main(sends)["ES_Brake"]["Brake_Pressure"], 1500)
     self.assertEqual(_decode_cam(sends)["Brake_Status"]["ES_Brake"], 1)
 
+  def test_gas_override_during_stop_sign_holds_neutral_instead_of_surging(self):
+    ctrl = _make_hybrid_ctrl()
+    for i in range(HYBRID_ENTRY_CONFIRM_TICKS):
+      ctrl.frame = i * 5
+      ctrl.update(_make_cc(accel=-1.2), _make_cc_sp(), _make_cs(v_ego=8.0, es_thr=4200), 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.OVERRIDE)
+
+    # Driver lightly taps gas pedal (CC.longActive=False, gasPressed=True) while EyeSight wound up to 4400:
+    # must hold neutral Panda-safe idle (1818/0/0) and enter BLENDING_OUT rather than surging 4400 to ECM
+    cs_gas = _make_cs(v_ego=8.0, es_thr=4400, es_rpm=2400)
+    cs_gas.out.gasPressed = True
+    cs_gas.out.brakePressed = False
+    ctrl.frame = 50
+    _, sends = ctrl.update(_make_cc(long_active=False, accel=0.0), _make_cc_sp(), cs_gas, 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.BLENDING_OUT)
+    vl = _decode_main(sends)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(vl["ES_Status"]["Cruise_RPM"], 0)
+
+    # Brake press immediately drops to verbatim PASSTHROUGH (stock ACC disengages)
+    cs_brk = _make_cs(v_ego=8.0, es_thr=1818)
+    cs_brk.out.gasPressed = False
+    cs_brk.out.brakePressed = True
+    ctrl.frame = 55
+    ctrl.update(_make_cc(long_active=False, accel=0.0), _make_cc_sp(), cs_brk, 0)
+    self.assertEqual(ctrl.hybrid_state, HybridState.PASSTHROUGH)
+
 
 if __name__ == "__main__":
   unittest.main()

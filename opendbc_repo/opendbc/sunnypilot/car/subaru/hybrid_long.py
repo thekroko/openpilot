@@ -113,7 +113,31 @@ class SubaruHybridLongController:
     if frame % 5 != 0 or not CS.es_distance_seen:
       return can_sends
 
-    # Always yield immediately to factory EyeSight AEB, disengage, gas override, or cancel
+    # Always yield immediately to factory EyeSight AEB, brake/cancel, or full cruise disengage
+    gas_override_active = (
+      self.hybrid_state != HybridState.PASSTHROUGH
+      and not stock_aeb_active
+      and not pcm_cancel_cmd
+      and not CC.longActive
+      and bool(getattr(CS.out, "gasPressed", False))
+      and not bool(getattr(CS.out, "brakePressed", False))
+      and bool(CS.out.cruiseState.enabled)
+    )
+    if gas_override_active:
+      # Driver tapped gas during OVERRIDE/BLENDING_OUT: hold neutral Panda-safe idle commands so
+      # EyeSight's wound-up background throttle cannot surge the car, then blend out cleanly on release.
+      self.hybrid_state = HybridState.BLENDING_OUT
+      self._blend_ticks = 0
+      self._release_ticks = 0
+      self.hybrid_braking = False
+      can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, True, False,
+                                                  CarControllerParams.RPM_MIN, False, False))
+      can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, False,
+                                                 CarControllerParams.BRAKE_MIN))
+      can_sends.append(subarucan.create_es_distance(packer, frame // 5, CS.es_distance_msg, 0, False,
+                                                    True, False, CarControllerParams.THROTTLE_INACTIVE))
+      return can_sends
+
     if stock_aeb_active or not CC.longActive or pcm_cancel_cmd:
       self._reset_hybrid()
       can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, False, False, 0))

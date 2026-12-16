@@ -27,7 +27,7 @@ class SubaruLongModeToggle(BigMultiToggle):
       "long mode",
       list(SUBARU_LONG_MODES),
       select_callback=self._apply_mode,
-      description="Cycle Subaru longitudinal mode:\n" +
+      description="Cycle Subaru longitudinal mode (offroad only):\n" +
                   "None (ACC): Stock EyeSight ACC only.\n" +
                   "ICBM: Stock EyeSight ACC + cruise button control (SCC-V/M, SLA).\n" +
                   "ICBM+S: Stock EyeSight + ICBM + stop-sign/red-light override.\n" +
@@ -137,10 +137,10 @@ class DrivingLayoutMici(NavScroller):
     self._subaru_long_mode_toggle = SubaruLongModeToggle(on_change=self._update_toggles)
     self._eyesight_brake_guard_toggle = BigToggle(
       "eyesight brake guard",
-      initial_state=bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=ui_state.params, force=True)),
+      initial_state=bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=ui_state.params, force=True)),
       toggle_callback=self._on_eyesight_brake_guard_toggle,
-      description="In Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight tracks a lead car " +
-                  "(~1.7 m/s² or harder). Factory EyeSight AEB always remains active.",
+      description="In Alpha Longitudinal (offroad toggle), honor drastic Subaru EyeSight ACC braking when EyeSight tracks a lead car " +
+                  "(~2.1 m/s² or harder, ramped). Factory EyeSight AEB always remains active.",
     )
     self._personality_toggle = BigMultiParamToggle("driving personality", "LongitudinalPersonality", ["aggressive", "standard", "relaxed"],
                                                    description="Standard is recommended.\n" +
@@ -185,8 +185,8 @@ class DrivingLayoutMici(NavScroller):
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
-    self._subaru_long_mode_toggle.set_enabled(lambda: not ui_state.engaged)
-    self._eyesight_brake_guard_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._subaru_long_mode_toggle.set_enabled(lambda: ui_state.is_offroad())
+    self._eyesight_brake_guard_toggle.set_enabled(lambda: ui_state.is_offroad())
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
@@ -195,6 +195,7 @@ class DrivingLayoutMici(NavScroller):
       gui_app.set_show_fps(True)
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
+    ui_state.add_offroad_transition_callback(self._update_toggles)
 
   def _update_state(self):
     super()._update_state()
@@ -220,7 +221,7 @@ class DrivingLayoutMici(NavScroller):
   def _update_toggles(self):
     ui_state.update_params()
     self._subaru_long_mode_toggle.refresh()
-    self._eyesight_brake_guard_toggle.set_checked(bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=ui_state.params, force=True)))
+    self._eyesight_brake_guard_toggle.set_checked(bool(get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=ui_state.params, force=True)))
     self._initial_cruise_speed.refresh()
     self._speed_limit_toggle._load_value()
     self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))

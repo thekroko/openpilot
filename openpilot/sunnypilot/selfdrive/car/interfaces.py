@@ -67,7 +67,7 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
         CP_SP.safetyParam |= SubaruSafetyFlagsSP.HYBRID_LONG
         CP_SP.safetyParam &= ~SubaruSafetyFlagsSP.STOP_AND_GO
   elif CP.brand == "subaru" and CP.openpilotLongitudinalControl and CP.carFingerprint == "SUBARU_ASCENT":
-    if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, True, params=params, force=True):
+    if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True):
       CP_SP.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
 
 

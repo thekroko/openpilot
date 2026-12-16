@@ -55,6 +55,7 @@ class VCruiseHelperSP:
 
     self.enable_button_timers = CRUISE_BUTTON_TIMER
     self._subaru_driver_sync_timer = 0
+    self._subaru_btns_held: set[int] = set()
 
     # Speed Limit Assist
     self.sla_state = SpeedLimitAssistState.disabled
@@ -104,14 +105,19 @@ class VCruiseHelperSP:
     """
     if self.CP.brand != "subaru" or self.CP_SP.pcmCruiseSpeed or self.custom_acc_enabled or not enabled:
       self._subaru_driver_sync_timer = 0
+      self._subaru_btns_held.clear()
       return False
 
     for b in CS.buttonEvents:
       if b.type.raw in button_timers:
+        if b.pressed:
+          self._subaru_btns_held.add(b.type.raw)
+        else:
+          self._subaru_btns_held.discard(b.type.raw)
         if not self.update_speed_limit_assist_pre_active_confirmed(b.type.raw):
           self._subaru_driver_sync_timer = 30  # 300 ms settle window at 100 Hz
 
-    if self._subaru_driver_sync_timer > 0 and any(button_timers.get(k, 0) > 0 for k in button_timers):
+    if self._subaru_driver_sync_timer > 0 and self._subaru_btns_held:
       self._subaru_driver_sync_timer = 30
 
     if self._subaru_driver_sync_timer > 0:

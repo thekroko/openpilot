@@ -219,16 +219,18 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
   if (msg->addr == MSG_SUBARU_ES_Distance) {
     uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
     bool cruise_brake_active = GET_BIT(msg, 36U);
+    bool cruise_epb = GET_BIT(msg, 38U);
     bool cruise_cancel = GET_BIT(msg, 56U);
+    bool epb_violation = cruise_epb && safety.vehicle_moving;
 
-    // Cancel message is always valid with inactive throttle (1818), Cruise_Cancel=1, and no brake request
-    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel && !cruise_brake_active;
+    // Cancel message is always valid with inactive throttle (1818), Cruise_Cancel=1, and no brake/EPB request
+    bool valid_cancel = (cruise_throttle == (uint32_t)SUBARU_LONG_LIMITS.inactive_gas) && cruise_cancel && !cruise_brake_active && !cruise_epb;
 
     bool valid_long = false;
     if (subaru_long_or_hybrid) {
       bool gas_violation = longitudinal_gas_checks((int)cruise_throttle, SUBARU_LONG_LIMITS);
       bool brake_active_violation = !get_longitudinal_allowed() && cruise_brake_active;
-      valid_long = !gas_violation && !brake_active_violation;
+      valid_long = !gas_violation && !brake_active_violation && !epb_violation;
     }
 
     bool valid_icbm = false;
