@@ -117,10 +117,12 @@ class SpeedLimitModeToggle(BigMultiParamToggle):
       "SpeedLimitMode",
       ["off", "info", "warning"],
       description="Speed Limit Assist mode (synced with sunnylink).\n" +
-                  "Warning highlights the speed limit sign red when speeding.",
+                  "Warning highlights the speed limit sign red when speeding; Assist adjusts set speed automatically.",
     )
 
   def _load_value(self):
+    can_assist = bool(ui_state.has_longitudinal_control or ui_state.has_icbm)
+    self._options = ["off", "info", "warning", "assist"] if can_assist else ["off", "info", "warning"]
     val = self._params.get(self._param, return_default=True)
     idx = max(0, min(int(val or 0), len(self._options) - 1))
     self.set_value(self._options[idx])

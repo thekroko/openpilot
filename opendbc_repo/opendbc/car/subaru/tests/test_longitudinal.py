@@ -232,10 +232,13 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertGreaterEqual(vl_hold["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
 
   def test_cancel_clears_brake_active_and_sets_inactive_throttle(self):
-    vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), _make_cs(v_ego=20.0))
+    cs = _make_cs(v_ego=20.0)
+    cs.es_distance_msg["Cruise_EPB"] = 1
+    vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), cs)
     self.assertEqual(vl["ES_Distance"]["Cruise_Cancel"], 1)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
     self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 0)
+    self.assertEqual(vl["ES_Distance"]["Cruise_EPB"], 0)
 
   def test_dashstatus_preserves_cluster_set_speed_on_eyesight_zero(self):
     vl = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=25.0, set_speed_cluster=65))
