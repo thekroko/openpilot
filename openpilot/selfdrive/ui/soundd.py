@@ -5,6 +5,8 @@ import wave
 
 
 from openpilot.cereal import log, messaging, custom
+from opendbc.car.structs import car
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import Ratekeeper
@@ -91,7 +93,29 @@ class Soundd(QuietMode):
     self.selfdrive_timeout_alert = False
     self.pending_stop = False
 
+    self._es_brake_guard_enabled = False
+    self._es_guard_prev = False
+    self._es_guard_last_chime = 0.0
+    self._refresh_es_brake_guard()
+
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
+
+  def _refresh_es_brake_guard(self):
+    try:
+      cp_bytes = self.params.get("CarParams")
+      cp_sp_bytes = self.params.get("CarParamsSP")
+      if cp_bytes is not None and cp_sp_bytes is not None:
+        cp = messaging.log_from_bytes(cp_bytes, car.CarParams)
+        cp_sp = messaging.log_from_bytes(cp_sp_bytes, custom.CarParamsSP)
+        self._es_brake_guard_enabled = bool(
+          cp.brand == "subaru"
+          and cp.openpilotLongitudinalControl
+          and (cp_sp.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
+        )
+        return
+    except Exception:
+      pass
+    self._es_brake_guard_enabled = False
 
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
@@ -159,9 +183,22 @@ class Soundd(QuietMode):
       self.current_sound_frame = 0
 
   def get_audible_alert(self, sm):
+    es_guard_chime = False
+    if self._es_brake_guard_enabled and sm.updated['carOutput']:
+      es_guard_active = int(round(sm['carOutput'].actuatorsOutput.speed)) == 1
+      now = time.monotonic()
+      if es_guard_active and not self._es_guard_prev and (now - self._es_guard_last_chime) >= 2.0:
+        es_guard_chime = True
+        self._es_guard_last_chime = now
+      self._es_guard_prev = es_guard_active
+
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
+      if new_alert == AudibleAlert.none and es_guard_chime:
+        new_alert = AudibleAlertSP.promptSingleHigh
       self.update_alert(new_alert)
+    elif es_guard_chime and self.current_alert == AudibleAlert.none:
+      self.update_alert(AudibleAlertSP.promptSingleHigh)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)
       self.selfdrive_timeout_alert = True
@@ -185,7 +222,7 @@ class Soundd(QuietMode):
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'selfdriveStateSP', 'soundPressure', 'carOutput'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -195,6 +232,8 @@ class Soundd(QuietMode):
         sm.update(0)
 
         self.load_param()
+        if self._frame % 50 == 0:
+          self._refresh_es_brake_guard()
 
         # freeze volume during alerts to avoid mic feedback increasing volume
         if sm.updated['soundPressure']:
