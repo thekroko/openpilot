@@ -206,9 +206,16 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
     if (safety_setup.subaru_longitudinal || safety_setup.subaru_hybrid_long) {
       safety.subaru_throttle_idx = (safety.subaru_throttle_idx + 1U) & 3U;
       safety.subaru_throttle_ts[safety.subaru_throttle_idx] = safety_ts;
-      for (uint32_t i = 0U; i < 8U; i++) {
-        safety.subaru_throttle_data[safety.subaru_throttle_idx][i] = msg->data[i];
-      }
+      // Store only DBC-defined signal bits verified in tx_hook (bits 29-30 of byte 3 are undefined in DBC)
+      uint8_t *slot = safety.subaru_throttle_data[safety.subaru_throttle_idx];
+      slot[0] = 0U;
+      slot[1] = msg->data[1] & 0xF0U;
+      slot[2] = msg->data[2];
+      slot[3] = msg->data[3] & 0x9FU;
+      slot[4] = msg->data[4];
+      slot[5] = 0U;
+      slot[6] = 0U;
+      slot[7] = msg->data[7];
       if (safety.subaru_throttle_count < 4U) {
         safety.subaru_throttle_count++;
       }
@@ -441,9 +448,9 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
                         (hold_release_allowed && (rx_data[4] == 0U) && (msg->data[4] == 5U));
         bool match =
           pedal_ok &&
-          ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+          ((msg->data[1] & 0xF0U) == rx_data[1]) &&
           (msg->data[2] == rx_data[2]) &&
-          (msg->data[3] == rx_data[3]) &&
+          ((msg->data[3] & 0x9FU) == rx_data[3]) &&
           (msg->data[7] == rx_data[7]);
         if (match) {
           valid_throttle_echo = true;
