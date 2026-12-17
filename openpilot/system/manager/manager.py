@@ -21,7 +21,6 @@ from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.system.params_migration import run_migration
-from openpilot.sunnypilot.system.user_defaults import apply_user_defaults
 
 RESET_CALIBRATION_SENTINEL = "/var/tmp/reset_calibration_requested"
 CALIBRATION_RESET_PROCS = ("calibrationd", "locationd", "torqued", "paramsd", "lagd")
@@ -63,9 +62,6 @@ def manager_init() -> None:
     run_migration(params)
   if params.get_bool("AlwaysOnDMLock"):
     params.put_bool("AlwaysOnDM", True, block=True)
-
-  # set unset params to personal defaults before falling back to stock defaults
-  apply_user_defaults(params, overwrite=False, bump_version=False)
 
   # set unset params to their default value
   for k in params.all_keys():
