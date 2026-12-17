@@ -463,21 +463,30 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.safety.set_controls_allowed(True)
     self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=5, Throttle_Combo=5)))
 
-    # When driver presses gas, exact driver pedal must pass through and cannot be altered
-    self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, Throttle_Pedal=40, Throttle_Cruise=0, Throttle_Combo=40)))
+    # When driver presses gas, flush all 4 ring slots so old pedal=0 frames are evicted; pedal cannot be altered
+    for cnt in range(1, 5):
+      self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, COUNTER=cnt, Throttle_Pedal=40, Throttle_Cruise=0, Throttle_Combo=40)))
     self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=40, Throttle_Cruise=25, Throttle_Combo=40)))
     self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=0, Throttle_Cruise=25, Throttle_Combo=25)))
 
   def test_stock_aeb_fwd_handoff_safety(self):
+    es_brk_cnt = 0
+    lkas_cnt = 0
+
     def make_es_brake(bus, bp=1500, aeb=8, cba=1, cbl=1, ca=0):
+      nonlocal es_brk_cnt
+      if bus == SUBARU_CAM_BUS:
+        es_brk_cnt = (es_brk_cnt + 1) % 16
       return self.packer.make_can_msg_safety("ES_Brake", bus, {
-        "Brake_Pressure": bp, "AEB_Status": aeb, "Cruise_Brake_Active": cba,
-        "Cruise_Brake_Lights": cbl, "Cruise_Activated": ca,
+        "COUNTER": es_brk_cnt, "Brake_Pressure": bp, "AEB_Status": aeb,
+        "Cruise_Brake_Active": cba, "Cruise_Brake_Lights": cbl, "Cruise_Activated": ca,
       })
 
     def make_lkas_state(alert=0, alert_msg=0):
+      nonlocal lkas_cnt
+      lkas_cnt = (lkas_cnt + 1) % 16
       return self.packer.make_can_msg_safety("ES_LKAS_State", SUBARU_CAM_BUS, {
-        "LKAS_Alert": alert, "LKAS_Alert_Msg": alert_msg,
+        "COUNTER": lkas_cnt, "LKAS_Alert": alert, "LKAS_Alert_Msg": alert_msg,
       })
 
     def make_bs(bus, es_brk=0):
