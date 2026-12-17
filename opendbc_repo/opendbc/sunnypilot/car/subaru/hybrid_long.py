@@ -33,35 +33,47 @@ HYBRID_BLEND_TICKS = 30            # 1.5 s bumpless blend ramp
 HYBRID_BLEND_MAX_TICKS = 60        # 3.0 s ceiling waiting for EyeSight throttle unwind
 
 
-def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standstill: bool) -> tuple[int, int, int, bool]:
-  """Compute empirically calibrated Subaru Ascent (throttle, rpm, brake, cruise_hold)."""
+# Empirically measured Ascent ECM Throttle_Cruise response to EyeSight ES_Distance.Cruise_Throttle
+ASCENT_THROTTLE_ECHO_BP = [808, 1818, 2000, 2200, 2400, 2600, 2800, 3000, 3200, 3450, 3900]
+ASCENT_THROTTLE_ECHO_V = [0, 0, 3, 14, 21, 26, 31, 37, 43, 52, 70]
+GAS_TAP_PEDAL = 5
+GAS_TAP_MAX_FRAMES = 200  # 2.0 s at 100 Hz
+
+
+def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standstill: bool,
+                                accel_grade: float = 0.0) -> tuple[int, int, int, bool]:
+  """Compute empirically calibrated Subaru Ascent (throttle, rpm, brake, cruise_hold) with grade feedforward."""
   thr_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_THROTTLE_CRUISE_V))
   rpm_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_RPM_CRUISE_V))
   thr_max = int(round(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_MAX_BP, CarControllerParams.ASCENT_THROTTLE_MAX_V)))
   cruise_hold = False
 
   if long_state == LongCtrlState.stopping:
+    # Add downhill grade braking, but never let an uphill grade reduce stopping brake below requested accel
+    accel_eff = min(accel, accel + accel_grade)
     apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
     apply_rpm = CarControllerParams.RPM_INACTIVE
-    apply_brake = int(round(np.interp(accel, [*CarControllerParams.ASCENT_BRAKE_BP, 0.0],
-                                      [*CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
+    apply_brake = int(round(np.interp(accel_eff, [-4.5, *CarControllerParams.ASCENT_BRAKE_BP, 0.0],
+                                      [CarControllerParams.ASCENT_BRAKE_MAX, *CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
     if standstill:
       apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
       cruise_hold = True
-  elif accel >= 0.0:
-    thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
-    apply_throttle = int(round(thr_cruise + accel * thr_gain))
-    apply_rpm = int(round(rpm_cruise + accel * CarControllerParams.ASCENT_RPM_GAIN))
-    apply_brake = CarControllerParams.BRAKE_MIN
   else:
-    eb_accel = float(np.interp(v_ego, CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_BP,
-                               CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_V))
-    apply_throttle = int(round(np.interp(accel, [eb_accel, 0.0],
-                                         [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
-    apply_rpm = int(round(np.interp(accel, [eb_accel, 0.0],
-                                    [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
-    apply_brake = int(round(np.interp(accel, [*CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
-                                      [*CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
+    accel_eff = accel + accel_grade
+    if accel_eff >= 0.0:
+      thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
+      apply_throttle = int(round(thr_cruise + accel_eff * thr_gain))
+      apply_rpm = int(round(rpm_cruise + accel_eff * CarControllerParams.ASCENT_RPM_GAIN))
+      apply_brake = CarControllerParams.BRAKE_MIN
+    else:
+      eb_accel = float(np.interp(v_ego, CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_BP,
+                                 CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_V))
+      apply_throttle = int(round(np.interp(accel_eff, [eb_accel, 0.0],
+                                           [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
+      apply_rpm = int(round(np.interp(accel_eff, [eb_accel, 0.0],
+                                      [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
+      apply_brake = int(round(np.interp(accel_eff, [-4.5, *CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
+                                        [CarControllerParams.ASCENT_BRAKE_MAX, *CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
 
   cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
   cruise_rpm = int(np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX))
@@ -95,13 +107,22 @@ class SubaruHybridLongController:
     self._release_ticks = 0
     self._blend_ticks = 0
 
-  def update_hybrid(self, CC, CC_SP, CS, packer, frame: int, pcm_cancel_cmd: bool, icbm_update_fn):
+  def update_hybrid(self, CC, CC_SP, CS, packer, frame: int, pcm_cancel_cmd: bool, icbm_update_fn,
+                    accel_grade: float = 0.0):
     can_sends = []
     if not self.hybrid_enabled:
       return can_sends
 
     es_brake_fresh = bool(getattr(CS, "es_brake_seen", CS.es_distance_seen))
-    stock_aeb_active = es_brake_fresh and int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+    lkas_alert = int(CS.es_lkas_state_msg.get("LKAS_Alert", 0))
+    lkas_alert_msg = int(CS.es_lkas_state_msg.get("LKAS_Alert_Msg", 0))
+    cam_precharge = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0)) and not bool(CS.out.cruiseState.enabled)
+    stock_aeb_active = es_brake_fresh and (
+      int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+      or lkas_alert in (1, 2, 5)
+      or lkas_alert_msg == 6
+      or cam_precharge
+    ) and int(CS.es_brake_msg.get("Brake_Pressure", 0)) > 0
 
     if not CS.es_distance_seen:
       self._reset_hybrid()
@@ -113,6 +134,15 @@ class SubaruHybridLongController:
       else:
         es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0))
       can_sends.append(subarucan.create_brake_status(packer, frame // 2, CS.brake_status_msg, es_brake_to_cam))
+
+    # 100 Hz: Bus 0 -> Bus 2 Throttle echo (verbatim in PASSTHROUGH, EyeSight-matched during OVERRIDE/BLENDING_OUT)
+    if bool(getattr(CS, "throttle_seen", False)):
+      if self.hybrid_state != HybridState.PASSTHROUGH and not stock_aeb_active and CS.es_distance_seen:
+        thr_echo = int(round(np.interp(CS.es_distance_msg.get("Cruise_Throttle", CarControllerParams.THROTTLE_INACTIVE),
+                                       ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V)))
+      else:
+        thr_echo = int(CS.throttle_msg.get("Throttle_Cruise", 0))
+      can_sends.append(subarucan.create_throttle_echo(packer, frame, CS.throttle_msg, thr_echo))
 
     if frame % 5 != 0 or not CS.es_distance_seen:
       return can_sends
@@ -172,7 +202,7 @@ class SubaruHybridLongController:
       can_sends.extend(icbm_update_fn(CS, CC_SP, packer, frame, pcm_cancel_cmd))
       return can_sends
 
-    op_thr, op_rpm, op_brk, op_hold = compute_ascent_longitudinal(v_ego, accel, long_state, CS.out.standstill)
+    op_thr, op_rpm, op_brk, op_hold = compute_ascent_longitudinal(v_ego, accel, long_state, CS.out.standstill, accel_grade)
 
     if self.hybrid_state == HybridState.OVERRIDE:
       if long_state != LongCtrlState.stopping and accel >= HYBRID_RELEASE_ACCEL and op_brk == 0:
@@ -211,8 +241,7 @@ class SubaruHybridLongController:
 
     can_sends.append(subarucan.create_es_status(packer, frame // 5, CS.es_status_msg, True, True, cmd_rpm,
                                                 cmd_brk >= 70, cmd_hold))
-    can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk,
-                                               allow_stock_aeb=es_brake_fresh))
+    can_sends.append(subarucan.create_es_brake(packer, frame // 5, CS.es_brake_msg, True, True, cmd_brk))
     can_sends.append(subarucan.create_es_distance(packer, frame // 5, CS.es_distance_msg, 0, False,
                                                   True, cmd_brk > 0, cmd_thr))
     self.hybrid_braking = cmd_brk >= 70

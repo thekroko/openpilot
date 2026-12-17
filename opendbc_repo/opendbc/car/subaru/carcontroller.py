@@ -1,6 +1,8 @@
+import math
 import numpy as np
 from opendbc.can import CANPacker
-from opendbc.car import Bus, make_tester_present_msg, structs
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, DT_CTRL, make_tester_present_msg, structs
+from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.subaru import subarucan
@@ -8,7 +10,9 @@ from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarContr
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
-from opendbc.sunnypilot.car.subaru.hybrid_long import SubaruHybridLongController, compute_ascent_longitudinal
+from opendbc.sunnypilot.car.subaru.hybrid_long import (ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V,
+                                                       GAS_TAP_MAX_FRAMES, GAS_TAP_PEDAL,
+                                                       SubaruHybridLongController, compute_ascent_longitudinal)
 from opendbc.sunnypilot.car.subaru.icbm import IntelligentCruiseButtonManagementInterface
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
@@ -17,6 +21,10 @@ from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 # involves the total steering angle change rather than rate, but these limits work well for now
 MAX_STEER_RATE = 25  # deg/s
 MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
+
+# Gravity/pitch feedforward (same filter & clamp as Toyota/mpurnell1)
+GRADE_FF_MAX = 1.5  # m/s^2
+LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only hold to prevent cluster lead icon flicker
 
 # Alpha Longitudinal EyeSight ACC stereo lead-braking guard thresholds (2020 Ascent Brake_Pressure units)
 EYESIGHT_GUARD_ENTRY_BRAKE = 450  # ~-2.1 m/s^2 drastic stereo lead braking (avoids mild follow-distance windup)
@@ -34,6 +42,12 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
 
     self.cruise_button_prev = 0
     self.steer_rate_counter = 0
+    self.pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
+    self.stock_aeb = False
+    self.brake_last = 0
+    self.throttle_last = CarControllerParams.THROTTLE_INACTIVE
+    self._gas_tap_frames = 0
+    self._lead_hold = 0
     self._es_brake_guard_latched = False
     self._es_brake_guard_bp = 0
 
@@ -46,6 +60,18 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     pcm_cancel_cmd = CC.cruiseControl.cancel
 
     can_sends = []
+
+    # Track road pitch every tick (even disengaged) so grade feedforward is converged at engagement
+    orientation_ned = getattr(CC, "orientationNED", ())
+    if len(orientation_ned) == 3:
+      self.pitch.update(orientation_ned[1])
+    accel_grade = float(np.clip(math.sin(self.pitch.x) * ACCELERATION_DUE_TO_GRAVITY, -GRADE_FF_MAX, GRADE_FF_MAX))
+
+    if hud_control.leadVisible:
+      self._lead_hold = LEAD_HOLD_FRAMES
+    elif self._lead_hold > 0:
+      self._lead_hold -= 1
+    dash_lead_visible = hud_control.leadVisible or (self.CP.openpilotLongitudinalControl and self._lead_hold > 0)
 
     # *** steering ***
     if (self.frame % self.p.STEER_STEP) == 0:
@@ -79,7 +105,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     if CC.longActive:
       if self.CP.carFingerprint == CAR.SUBARU_ASCENT:
         cruise_throttle, cruise_rpm, cruise_brake, cruise_hold = compute_ascent_longitudinal(
-          float(CS.out.vEgo), float(actuators.accel), actuators.longControlState, CS.out.standstill
+          float(CS.out.vEgo), float(actuators.accel), actuators.longControlState, CS.out.standstill, accel_grade
         )
       else:
         apply_throttle = int(round(np.interp(actuators.accel, CarControllerParams.THROTTLE_LOOKUP_BP, CarControllerParams.THROTTLE_LOOKUP_V)))
@@ -118,8 +144,24 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
 
     else:
       es_brake_fresh = bool(getattr(CS, "es_brake_seen", CS.es_distance_seen))
-      stock_aeb_active = bool(self.CP.openpilotLongitudinalControl and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) and
-                              es_brake_fresh and int(CS.es_brake_msg.get("AEB_Status", 0)) != 0)
+      # Mirror Panda's subaru_stock_aeb latch (AEB_Status, FCW/pre-collision alerts, or camera brake while ACC off)
+      if self.CP.openpilotLongitudinalControl and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) and es_brake_fresh:
+        cam_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+        cam_brake = int(CS.es_brake_msg.get("Brake_Pressure", 0))
+        lkas_alert = int(CS.es_lkas_state_msg.get("LKAS_Alert", 0))
+        lkas_alert_msg = int(CS.es_lkas_state_msg.get("LKAS_Alert_Msg", 0))
+        cam_aeb = (int(CS.es_brake_msg.get("AEB_Status", 0)) != 0
+                   or lkas_alert in (1, 2, 5)
+                   or lkas_alert_msg == 6
+                   or (cam_brake_active and not bool(CS.out.cruiseState.enabled)))
+        op_brake_ref = self.brake_last if CC.longActive else 0
+        if self.stock_aeb:
+          self.stock_aeb = cam_aeb or (cam_brake > op_brake_ref)
+        else:
+          self.stock_aeb = cam_aeb and (cam_brake > 0) and (cam_brake >= op_brake_ref)
+      else:
+        self.stock_aeb = False
+      stock_aeb_active = self.stock_aeb
       if stock_aeb_active and CC.longActive:
         # Never fight live factory EyeSight AEB with throttle
         cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
@@ -167,10 +209,24 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         self._es_brake_guard_bp = 0
 
       if self.CP.openpilotLongitudinalControl:
-        if self.frame % 2 == 0 and CS.brake_status_seen and not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
-          # During live AEB pass genuine Bus 0 VDC ES_Brake feedback; otherwise mirror EyeSight's own request
-          es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
-          can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam))
+        if not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
+          if self.frame % 2 == 0 and CS.brake_status_seen:
+            # During live AEB Panda's subaru_fwd_hook forwards genuine Bus 0 VDC feedback; otherwise mirror EyeSight's request
+            es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+            can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam))
+
+          if bool(getattr(CS, "throttle_seen", False)):
+            cam_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+            leaving_hold = (CC.longActive and CS.out.standstill and cam_brake_active and
+                            self.brake_last == 0 and self.throttle_last > CarControllerParams.THROTTLE_INACTIVE)
+            self._gas_tap_frames = min(self._gas_tap_frames + 1, GAS_TAP_MAX_FRAMES) if leaving_hold else 0
+            gas_tap = GAS_TAP_PEDAL if (0 < self._gas_tap_frames < GAS_TAP_MAX_FRAMES) else 0
+            if CC.longActive and not stock_aeb_active and CS.es_distance_seen:
+              thr_echo = int(round(np.interp(CS.es_distance_msg.get("Cruise_Throttle", CarControllerParams.THROTTLE_INACTIVE),
+                                             ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V)))
+            else:
+              thr_echo = int(CS.throttle_msg.get("Throttle_Cruise", 0))
+            can_sends.append(subarucan.create_throttle_echo(self.packer, self.frame, CS.throttle_msg, thr_echo, gas_tap))
 
         if self.frame % 5 == 0 and (CS.es_distance_seen or bool(self.CP.flags & SubaruFlags.DISABLE_EYESIGHT)):
           can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,
@@ -178,17 +234,20 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
                                                       (cruise_brake >= 70) or stock_aeb_active, cruise_hold))
 
           can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg,
-                                                     self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake,
-                                                     allow_stock_aeb=es_brake_fresh))
+                                                     self.CP.openpilotLongitudinalControl, CC.longActive, cruise_brake))
+          self.brake_last = cruise_brake if CC.longActive else 0
+          self.throttle_last = cruise_throttle if CC.longActive else CarControllerParams.THROTTLE_INACTIVE
 
           can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, 0, pcm_cancel_cmd,
                                                         self.CP.openpilotLongitudinalControl,
                                                         (cruise_brake > 0) or (stock_aeb_active and CC.longActive), cruise_throttle))
       else:
+        self._gas_tap_frames = 0
         if self.hybrid_enabled:
           can_sends.extend(SubaruHybridLongController.update_hybrid(
             self, CC, CC_SP, CS, self.packer, self.frame, pcm_cancel_cmd,
             lambda _cs, _cc_sp, _packer, _frame, _cancel: IntelligentCruiseButtonManagementInterface.update_icbm(self, _cs, _cc_sp, _packer, _frame, _cancel),
+            accel_grade=accel_grade,
           ))
         elif self.icbm_enabled:
           can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, self.frame, pcm_cancel_cmd))
@@ -202,12 +261,14 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
                        CS.es_dashstatus_msg.get("PCB_Off", 0))
         dash_brake_lights = (cruise_brake >= 70) or stock_aeb_active if self.CP.openpilotLongitudinalControl else self.hybrid_braking
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
-                                                        self.CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible,
+                                                        self.CP.openpilotLongitudinalControl, CC.longActive, dash_lead_visible,
                                                         CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off))
 
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
-                                                        hud_control.leftLaneDepart, hud_control.rightLaneDepart))
+                                                        hud_control.leftLaneDepart, hud_control.rightLaneDepart,
+                                                        long_enabled=self.CP.openpilotLongitudinalControl,
+                                                        long_active=CC.longActive, standstill=CS.out.standstill))
 
         if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
           can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))

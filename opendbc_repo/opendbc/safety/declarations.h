@@ -357,6 +357,7 @@ typedef struct {
   int gas_interceptor_prev;
   uint32_t subaru_es_distance_ts[2];
   uint32_t subaru_brake_status_ts[4];
+  uint32_t subaru_throttle_ts[4];
   uint32_t subaru_es_brake_ts[2];
   uint32_t subaru_es_status_ts[2];
   uint8_t subaru_es_distance_count;
@@ -365,12 +366,18 @@ typedef struct {
   uint8_t subaru_brake_status_count;
   uint8_t subaru_brake_status_idx;
   uint8_t subaru_brake_status_data[4][8];
+  uint8_t subaru_throttle_count;
+  uint8_t subaru_throttle_idx;
+  uint8_t subaru_throttle_data[4][8];
   uint8_t subaru_es_brake_count;
   uint8_t subaru_es_brake_idx;
   uint8_t subaru_es_brake_data[2][8];
   uint8_t subaru_es_status_count;
   uint8_t subaru_es_status_idx;
   uint8_t subaru_es_status_data[2][8];
+  bool subaru_collision_warning;
+  bool subaru_stock_aeb;
+  int subaru_brake;
 
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;

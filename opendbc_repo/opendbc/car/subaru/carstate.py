@@ -34,10 +34,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self._es_distance_age = RX_STALE_FRAMES + 1
     self._es_brake_age = RX_STALE_FRAMES + 1
     self._brake_status_age = RX_STALE_FRAMES + 1
+    self._throttle_age = RX_STALE_FRAMES + 1
     self.es_distance_seen = False
     self.es_brake_seen = False
     self.brake_status_seen = False
+    self.throttle_seen = False
     self.brake_status_msg = {}
+    self.throttle_msg = {}
     self.cruise_set_speed_cluster = 0
     self.prev_cruise_distance = 0
     self._pending_personality: int | None = None
@@ -61,6 +64,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     throttle_msg = cp.vl["Throttle"] if not (self.CP.flags & SubaruFlags.HYBRID) else cp_alt.vl["Throttle_Hybrid"]
     ret.gasPressed = throttle_msg["Throttle_Pedal"] > 1e-5
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      self.throttle_msg = copy.copy(cp.vl["Throttle"])
+      if len(cp.vl_all["Throttle"]["COUNTER"]) > 0:
+        self._throttle_age = 0
+      elif self._throttle_age <= RX_STALE_FRAMES:
+        self._throttle_age += 1
+      self.throttle_seen = self._throttle_age <= RX_STALE_FRAMES
     if self.CP.flags & SubaruFlags.PREGLOBAL:
       ret.brakePressed = cp.vl["Brake_Pedal"]["Brake_Pedal"] > 0
     else:
