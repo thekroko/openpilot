@@ -25,10 +25,9 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
   - Fixed Subaru MADS ↔ Panda lateral state-desync (`LKAS Fault` / `Cruise Fault`) in both Panda `subaru.h` and `mads.py`.
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
   - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`).
-- **Comma 4 (`mici`) UI & Personal Defaults**:
+- **Comma 4 (`mici`) UI**:
   - Rebranded on-device title to `subpilot`.
   - Added top-center map speed limit sign (with dedicated display toggle on device & sunnylink), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).
-  - Boot-seeded personal defaults with a *Restore My Defaults* action on device and sunnylink.
 - **Automated CI & Panda Firmware**:
   - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and ICBM/longitudinal/hybrid controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.
 

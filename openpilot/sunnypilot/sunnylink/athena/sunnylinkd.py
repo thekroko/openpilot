@@ -38,11 +38,9 @@ from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnyl
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
 from openpilot.sunnypilot.system.user_defaults import (
-  RESTORE_USER_DEFAULTS_KEY,
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
   SUBARU_HYBRID_STOP_SIGN_KEY,
-  apply_user_defaults,
   get_subpilot_pref,
   set_subpilot_pref,
 )
@@ -182,7 +180,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  for virtual_key in (RESTORE_USER_DEFAULTS_KEY, SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY):
+  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY):
     if virtual_key not in keys:
       keys.append(virtual_key)
   return keys
@@ -229,10 +227,7 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
 
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
     for key in params_keys:
-      if key == RESTORE_USER_DEFAULTS_KEY:
-        value = b"0"
-        param_type_val = int(ParamKeyType.BOOL.value)
-      elif key == SHOW_SPEED_LIMIT_SIGN_KEY:
+      if key == SHOW_SPEED_LIMIT_SIGN_KEY:
         value = b"1" if get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key == SUBARU_HYBRID_STOP_SIGN_KEY:
@@ -274,21 +269,6 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
     # disallow modifications to blocked parameters
     if key in BLOCKED_PARAMS:
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
-      continue
-
-    if key == RESTORE_USER_DEFAULTS_KEY:
-      try:
-        raw = base64.b64decode(value)
-        if compression:
-          raw = gzip.decompress(raw)
-        if raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes'):
-          if params.get_bool("IsOffroad"):
-            restored = apply_user_defaults(params, overwrite=True, bump_version=False)
-            cloudlog.info(f"sunnylinkd.saveParams: restored {restored} user default params")
-          else:
-            cloudlog.warning("sunnylinkd.saveParams: ignored RestoreUserDefaults while onroad")
-      except Exception as e:
-        cloudlog.error(f"sunnylinkd.saveParams.restore_defaults.exception {e}")
       continue
 
     if key == SHOW_SPEED_LIMIT_SIGN_KEY:
