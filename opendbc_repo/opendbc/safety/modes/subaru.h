@@ -352,9 +352,9 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
       }
     }
 
-    // Track openpilot's own desired brake pressure for AEB entry/release comparison (0 when disengaged or in hybrid passthrough)
-    bool op_controlling_brake = get_longitudinal_allowed() && !stock_brake_passthrough &&
-                                !(safety_setup.subaru_hybrid_long && safety.subaru_stock_aeb);
+    // Track openpilot's own desired brake pressure for AEB entry/release comparison (0 when disengaged,
+    // in hybrid passthrough, or when echoing an AEB_Status!=0 frame)
+    bool op_controlling_brake = get_longitudinal_allowed() && !stock_brake_passthrough && (aeb_status == 0U);
     safety.subaru_brake = op_controlling_brake ? (int)brake_pressure : 0;
 
     bool brake_violation = longitudinal_brake_checks((int)brake_pressure, SUBARU_LONG_LIMITS);
