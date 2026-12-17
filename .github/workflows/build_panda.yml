@@ -8,7 +8,6 @@ on:
       - "opendbc_repo/opendbc/car/subaru/**"
       - "opendbc_repo/opendbc/sunnypilot/car/subaru/**"
       - "panda/board/**"
-      - "!panda/board/obj/**"
       - "openpilot/common/version.h"
       - ".github/workflows/build_panda.yml"
   workflow_dispatch:
