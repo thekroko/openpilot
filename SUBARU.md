@@ -144,24 +144,25 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
 | Speed `vEgo` | `0 m/s` (0 mph) | `5.0 m/s` (11 mph) | `12.5 m/s` (28 mph) | `16.5 m/s` (37 mph) | `20.0 m/s` (45 mph) | `25.5 m/s` (57 mph) | `32.5 m/s` (73 mph) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **`Cruise_Throttle` (`ASCENT_THROTTLE_CRUISE_V`)** | `1818` | `1980` | `2380` | `2600` | `2860` | `3065` | `3550` |
-| **`Cruise_RPM` (`ASCENT_RPM_CRUISE_V`)** | `700` | `1000` | `1480` | `1560` | `1650` | `1785` | `2450` |
+| **`Cruise_RPM` (`ASCENT_RPM_CRUISE_V`)** | `700` | `1050` | `1180` | `1260` | `1380` | `1785` | `2450` |
 
-**Positive acceleration feedforward (`accel_eff = accel + clip(sin(pitch)*g, -1.5, 1.5) >= 0`):**
+**Positive acceleration feedforward (`accel_eff = accel + grade_eff >= 0`):**
 - **Throttle gain (`counts per m/s²`):** `ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]` m/s → `ASCENT_THROTTLE_GAIN_V = [650, 900, 1250, 1500]`
-- **CVT RPM gain:** `ASCENT_RPM_GAIN = 1100` RPM per `m/s²`
+- **CVT RPM gain:** `ASCENT_RPM_GAIN = 850` RPM per `m/s²` *(calibrated to match stock EyeSight's calm 2.4L turbo FA24 hill-climb curve: `~1,200` flat → `~2,100` at `+1.0 m/s²` → `~2,500` at `+1.5 m/s²`, avoiding NA Crosstrek `3,600 RPM` pegging)*
 - **Speed-dependent throttle ceiling (50–100 counts below Panda cap):** `15 m/s → 3550`, `30 m/s → 4900`
 
 **Engine braking → hydraulic brake handoff (`accel_eff < 0`):**
+- **Uphill braking protection:** When `accel_grade > 0` and `accel < 0`, uphill grade credit smoothly tapers from `1.0×` at `0.0 m/s²` down to `0.0×` at `-1.0 m/s²` (monotonic & continuous), keeping mild uphill speed trims smooth while preventing delayed brake onset on uphill stop-sign approaches. Downhill grade (`accel_grade < 0`) always applies `1.0×` braking assistance.
 - **Engine braking authority (`Cruise_Throttle` ramping `thr_cruise → 808`, `Cruise_RPM` ramping `rpm_cruise → 600`):**
   - At `≤ 5 m/s` (11 mph): only **`-0.05 m/s²`** before torque-converter creep fights deceleration → hydraulic brakes must engage promptly at low speed.
   - At `≥ 15 m/s` (34 mph): **`-0.25 m/s²`** natural engine/aero decel before hydraulic braking is needed.
-- **Piecewise hydraulic brake curve (grade-compensated):**
+- **Piecewise hydraulic brake curve (grade-compensated, `~175–190 BP per m/s²` net decel):**
   - `eb_accel` (`-0.05..-0.25 m/s²`) → **`0 BP`**
-  - **`-1.5 m/s²`** → **`320 BP`** *(linear `780 BP` over-braked medium stops by ~`0.6–0.9 m/s²`; piecewise knee at `320 BP` tracks within `±0.05 m/s²`)*
-  - **`-3.5 m/s²`** → **`600 BP`** *(verified `+0.02 m/s²` residual across `480–620 BP`)*
-  - **`-4.5 m/s²`** (steep downhill / emergency floor) → **`780 BP`** (`ASCENT_BRAKE_MAX`, safely below Panda's `800` cap)
+  - **`-1.5 m/s²`** → **`310 BP`** *(linear `780 BP` over-braked medium stops; piecewise knee at `310 BP` gives crisp stop-sign bite)*
+  - **`-3.5 m/s²`** → **`680 BP`** *(calibrated from 3-route 2020 Ascent `Brake_Pressure` vs. `aNet` physics where `580–600 BP` tops out near `-2.95 m/s²`)*
+  - **`-4.2 m/s²`** (steep downhill / emergency floor) → **`780 BP`** (`ASCENT_BRAKE_MAX`, safely below Panda's `800` cap)
 - **Stopping & standstill hold (`LongCtrlState.stopping`):**
-  - Forces `Cruise_Throttle = 808`, `Cruise_RPM = 600`, removes coasting deadzone (`0.0 → 0 BP`, `-1.5 → 320 BP`, `-3.5 → 600 BP`).
+  - Forces `Cruise_Throttle = 808`, `Cruise_RPM = 600`, removes coasting deadzone (`0.0 → 0 BP`, `-1.5 → 310 BP`, `-3.5 → 680 BP`, `-4.2 → 780 BP`).
   - Applies downhill grade feedforward (`min(accel, accel + accel_grade)`) while never letting uphill pitch reduce stopping brake.
   - At `standstill`: enforces `Brake_Pressure ≥ 260` and sets `ES_Status.Cruise_Hold = 1`.
 

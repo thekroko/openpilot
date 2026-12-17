@@ -52,24 +52,25 @@ class CarControllerParams:
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
   # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
-  # Refined from live 2020 Ascent EyeSight + Alpha Long drive logs (0..78 mph)
+  # Refined from live 2020 Ascent EyeSight (00000013) + Alpha Long drive logs (0..78 mph)
   ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 32.5]
   ASCENT_THROTTLE_CRUISE_V = [1818, 1980, 2380, 2600, 2860, 3065, 3550]
-  ASCENT_RPM_CRUISE_V = [700, 1000, 1480, 1560, 1650, 1785, 2450]
+  ASCENT_RPM_CRUISE_V = [700, 1050, 1180, 1260, 1380, 1785, 2450]
 
   ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
   ASCENT_THROTTLE_GAIN_V = [650.0, 900.0, 1250.0, 1500.0]
-  ASCENT_RPM_GAIN = 1100.0
+  ASCENT_RPM_GAIN = 850.0
 
   # Keep 50-100 count safety margin below Panda's speed-dependent 3600..5000 limit
   ASCENT_THROTTLE_MAX_BP = [15.0, 30.0]
   ASCENT_THROTTLE_MAX_V = [3550, 4900]
 
-  # Grade-compensated 2020 Ascent hydraulic brake curve (soft below ~320 BP, strong bite above ~400 BP -> 600 BP = -3.5 m/s^2)
+  # Grade-compensated 2020 Ascent hydraulic brake curve (~175-190 BP per m/s^2 net decel: 310 BP @ -1.5, 680 BP @ -3.5, 780 BP @ -4.2)
   # ASCENT_BRAKE_MAX (780) remains the hard safety ceiling below Panda's 800 cap (used by EyeSight Lead-Brake Guard)
   ASCENT_BRAKE_MAX = 780
+  ASCENT_BRAKE_MAX_ACCEL = -4.2
   ASCENT_BRAKE_BP = [-3.5, -1.5]
-  ASCENT_BRAKE_V = [600, 320]
+  ASCENT_BRAKE_V = [680, 310]
   ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0]
   ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25]
   ASCENT_STANDSTILL_MIN_BRAKE = 260

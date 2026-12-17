@@ -53,13 +53,19 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
     accel_eff = min(accel, accel + accel_grade)
     apply_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
     apply_rpm = CarControllerParams.RPM_INACTIVE
-    apply_brake = int(round(np.interp(accel_eff, [-4.5, *CarControllerParams.ASCENT_BRAKE_BP, 0.0],
+    apply_brake = int(round(np.interp(accel_eff, [CarControllerParams.ASCENT_BRAKE_MAX_ACCEL, *CarControllerParams.ASCENT_BRAKE_BP, 0.0],
                                       [CarControllerParams.ASCENT_BRAKE_MAX, *CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
     if standstill:
       apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
       cruise_hold = True
   else:
-    accel_eff = accel + accel_grade
+    # Smoothly taper uphill grade relief to zero as braking deepens (0.0 -> -1.0 m/s^2) so uphill stop-sign approaches
+    # don't delay brake bite, while mild uphill cruise trims (e.g. -0.2 m/s^2) stay smooth and downhill grade always assists.
+    if accel_grade > 0.0 and accel < 0.0:
+      grade_eff = accel_grade * float(np.interp(accel, [-1.0, 0.0], [0.0, 1.0]))
+    else:
+      grade_eff = accel_grade
+    accel_eff = accel + grade_eff
     if accel_eff >= 0.0:
       thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
       apply_throttle = int(round(thr_cruise + accel_eff * thr_gain))
@@ -72,7 +78,7 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
                                            [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
       apply_rpm = int(round(np.interp(accel_eff, [eb_accel, 0.0],
                                       [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
-      apply_brake = int(round(np.interp(accel_eff, [-4.5, *CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
+      apply_brake = int(round(np.interp(accel_eff, [CarControllerParams.ASCENT_BRAKE_MAX_ACCEL, *CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
                                         [CarControllerParams.ASCENT_BRAKE_MAX, *CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
 
   cruise_throttle = int(np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, thr_max))
