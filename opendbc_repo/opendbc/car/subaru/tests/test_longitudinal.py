@@ -34,6 +34,11 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
     cruise_set_speed_cluster=set_speed_cluster,
     es_distance_seen=True,
     brake_status_seen=True,
+    throttle_seen=True,
+    throttle_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0,
+      "Throttle_Pedal": 0, "Throttle_Cruise": 10, "Throttle_Combo": 10, "Signal3": 5, "Off_Accel": 1,
+    },
     brake_status_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0x123456789,
       "ES_Brake": 1, "Signal2": 4, "Brake": 0, "Signal3": 0,
@@ -73,7 +78,7 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
   )
 
 
-def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False):
+def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False, orientation_ned=()):
   actuators = structs.CarControl.Actuators.new_message(
     torque=0.0,
     accel=accel,
@@ -83,6 +88,7 @@ def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=F
     enabled=long_active,
     latActive=False,
     longActive=long_active,
+    orientationNED=orientation_ned,
     actuators=actuators,
     hudControl=SimpleNamespace(
       leadVisible=False,
@@ -261,8 +267,10 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     ctrl.frame = 0
     _, can_sends = ctrl.update(_make_cc(long_active=True, accel=1.0), SimpleNamespace(), cs, 0)
     vl = _decode_sends(can_sends)
-    self.assertEqual(vl["ES_Brake"]["AEB_Status"], 8)
-    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 1500)
+    # Panda's subaru_fwd_hook handles hardware 3-message AEB forwarding; Python latches stock_aeb,
+    # never synthesizes AEB_Status!=0, cuts throttle, and lights brake lights.
+    self.assertTrue(ctrl.stock_aeb)
+    self.assertEqual(vl["ES_Brake"]["AEB_Status"], 0)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
     self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 1)
     self.assertEqual(vl["ES_Status"]["Brake_Lights"], 1)
@@ -271,7 +279,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     ctrl.frame = 0
     _, can_sends_dis = ctrl.update(_make_cc(long_active=False, accel=0.0), SimpleNamespace(), cs, 0)
     vl_dis = _decode_sends(can_sends_dis)
-    self.assertEqual(vl_dis["ES_Brake"]["AEB_Status"], 8)
+    self.assertTrue(ctrl.stock_aeb)
     self.assertEqual(vl_dis["ES_Status"]["Brake_Lights"], 1)
     self.assertEqual(vl_dis["ES_DashStatus"]["Brake_Lights"], 1)
     # Bus 2 0x13c passes real VDC ES_Brake=1 during AEB
@@ -279,6 +287,95 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50)], CanBus.camera)
     parser.update([(0, cam_msgs)])
     self.assertEqual(parser.vl["Brake_Status"]["ES_Brake"], 1)
+
+    # FCW pre-charge (AEB_Status=0, LKAS_Alert=1, Brake_Pressure=80) also latches stock_aeb
+    ctrl_fcw = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    cs_fcw = _make_cs(v_ego=20.0)
+    cs_fcw.es_lkas_state_msg["LKAS_Alert"] = 1
+    cs_fcw.es_brake_msg.update({"AEB_Status": 0, "Brake_Pressure": 80, "Cruise_Brake_Active": 1})
+    ctrl_fcw.frame = 0
+    _, sends_fcw = ctrl_fcw.update(_make_cc(long_active=True, accel=0.5), SimpleNamespace(), cs_fcw, 0)
+    self.assertTrue(ctrl_fcw.stock_aeb)
+    self.assertEqual(_decode_sends(sends_fcw)["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+
+  def test_pitch_grade_feedforward(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    # Converge pitch filter on uphill (+0.08 rad ~ +8% grade) vs flat vs downhill (-0.08 rad)
+    def _run_grade(pitch_rad, accel=0.0, long_state=LongCtrlState.pid, v_ego=15.0):
+      ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+      cs = _make_cs(v_ego=v_ego)
+      for _ in range(300):
+        ctrl.update(_make_cc(long_active=False, orientation_ned=(0.0, pitch_rad, 0.0)), SimpleNamespace(), cs, 0)
+      ctrl.frame = 0
+      _, sends = ctrl.update(_make_cc(long_active=True, accel=accel, long_state=long_state, orientation_ned=(0.0, pitch_rad, 0.0)), SimpleNamespace(), cs, 0)
+      return _decode_sends(sends)
+
+    vl_flat = _run_grade(0.0, accel=0.0)
+    vl_up = _run_grade(0.08, accel=0.0)
+    vl_down = _run_grade(-0.08, accel=0.0)
+    self.assertGreater(vl_up["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] + 300)
+    self.assertLess(vl_down["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] - 300)
+    self.assertGreater(vl_down["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Uphill during stopping must never reduce stopping brake below flat stopping brake
+    vl_stop_flat = _run_grade(0.0, accel=-1.5, long_state=LongCtrlState.stopping, v_ego=5.0)
+    vl_stop_up = _run_grade(0.08, accel=-1.5, long_state=LongCtrlState.stopping, v_ego=5.0)
+    vl_stop_down = _run_grade(-0.08, accel=-1.5, long_state=LongCtrlState.stopping, v_ego=5.0)
+    self.assertEqual(vl_stop_up["ES_Brake"]["Brake_Pressure"], vl_stop_flat["ES_Brake"]["Brake_Pressure"])
+    self.assertGreater(vl_stop_down["ES_Brake"]["Brake_Pressure"], vl_stop_flat["ES_Brake"]["Brake_Pressure"])
+
+  def test_throttle_echo_and_standstill_gas_tap(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    cs = _make_cs(v_ego=20.0)
+    cs.es_distance_msg["Cruise_Throttle"] = 3000  # Ascent echo maps 3000 -> 37
+    ctrl.frame = 0
+    _, can_sends = ctrl.update(_make_cc(long_active=True, accel=0.0), SimpleNamespace(), cs, 0)
+    cam_msgs = [(a, d, b) for a, d, b in can_sends if b == CanBus.camera]
+    parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Throttle", 100)], CanBus.camera)
+    parser.update([(0, cam_msgs)])
+    self.assertEqual(parser.vl["Throttle"]["Throttle_Cruise"], 37)
+    self.assertEqual(parser.vl["Throttle"]["Throttle_Combo"], 37)
+    self.assertEqual(parser.vl["Throttle"]["Throttle_Pedal"], 0)
+
+    # Launching from standstill against EyeSight hold triggers 5-count gas tap
+    cs_hold = _make_cs(v_ego=0.0, standstill=True)
+    cs_hold.es_brake_msg["Cruise_Brake_Active"] = 1
+    ctrl.brake_last = 0
+    ctrl.throttle_last = 2200
+    ctrl.frame = 1
+    _, sends_tap = ctrl.update(_make_cc(long_active=True, accel=0.8), SimpleNamespace(), cs_hold, 0)
+    parser.update([(1, [(a, d, b) for a, d, b in sends_tap if b == CanBus.camera])])
+    self.assertEqual(parser.vl["Throttle"]["Throttle_Pedal"], 5)
+    self.assertEqual(parser.vl["Throttle"]["Throttle_Combo"], 5)
+
+  def test_lkas_state_filters_spurious_alpha_long_beeps(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("ES_LKAS_State", 10)], CanBus.main)
+
+    # LKAS_Alert=26 (spurious ACC disengage beep) filtered in Alpha Long
+    cs = _make_cs(v_ego=15.0)
+    cs.es_lkas_state_msg["LKAS_Alert"] = 26
+    ctrl.frame = 0
+    _, sends = ctrl.update(_make_cc(long_active=False), SimpleNamespace(), cs, 0)
+    parser.update([(0, [(a, d, b) for a, d, b in sends if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Alert"], 0)
+
+    # LKAS_Alert=24 filtered during active standstill hold, but preserved while moving
+    cs_stop = _make_cs(v_ego=0.0, standstill=True)
+    cs_stop.es_lkas_state_msg["LKAS_Alert"] = 24
+    ctrl.frame = 0
+    _, sends_stop = ctrl.update(_make_cc(long_active=True), SimpleNamespace(), cs_stop, 0)
+    parser.update([(1, [(a, d, b) for a, d, b in sends_stop if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Alert"], 0)
+
+    cs_mov = _make_cs(v_ego=10.0, standstill=False)
+    cs_mov.es_lkas_state_msg["LKAS_Alert"] = 24
+    ctrl.frame = 0
+    _, sends_mov = ctrl.update(_make_cc(long_active=True), SimpleNamespace(), cs_mov, 0)
+    parser.update([(2, [(a, d, b) for a, d, b in sends_mov if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Alert"], 24)
 
   def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
@@ -394,19 +491,22 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
     self.assertFalse(cs.brake_status_seen)
+    self.assertFalse(cs.throttle_seen)
 
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
     a_d, d_d, _ = packer.make_can_msg("ES_Distance", CanBus.camera, {"COUNTER": 1})
     a_b, d_b, _ = packer.make_can_msg("ES_Brake", CanBus.camera, {"COUNTER": 1})
     a_s, d_s, _ = packer.make_can_msg("Brake_Status", CanBus.main, {"COUNTER": 1})
+    a_t, d_t, _ = packer.make_can_msg("Throttle", CanBus.main, {"COUNTER": 1})
     parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera)])])
-    parsers[Bus.pt].update([(0, [(a_s, d_s, CanBus.main)])])
+    parsers[Bus.pt].update([(0, [(a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main)])])
     cs.update(parsers)
     self.assertTrue(cs.es_distance_seen)
     self.assertTrue(cs.es_brake_seen)
     self.assertTrue(cs.brake_status_seen)
+    self.assertTrue(cs.throttle_seen)
 
-    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all three expire to False
+    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all four expire to False
     for _ in range(RX_STALE_FRAMES + 1):
       parsers[Bus.cam].update([(0, [])])
       parsers[Bus.pt].update([(0, [])])
@@ -414,6 +514,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
     self.assertFalse(cs.brake_status_seen)
+    self.assertFalse(cs.throttle_seen)
 
   def test_carstate_cruise_distance_bar_sync(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])

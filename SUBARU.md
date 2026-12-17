@@ -30,30 +30,35 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
 - **File:** `opendbc_repo/opendbc/car/subaru/interface.py` (`L92–L100`)
 - `SubaruFlags.DISABLE_EYESIGHT` is restricted strictly to `GLOBAL_GEN2` (`if ret.flags & SubaruFlags.GLOBAL_GEN2 and ret.openpilotLongitudinalControl`). Global Gen 1 keeps EyeSight running normally on Bus 2 with no UDS disable or `TesterPresent` keepalive.
 
-### 1.2 Prevent EyeSight Brake-Feedback Faults (`0x13c Brake_Status.ES_Brake` Bus 2 Mirror)
-- **Why this was needed:** EyeSight monitors `0x13c Brake_Status.ES_Brake` (bit 58 = `byte[7] bit 2`) coming from the VDC/ABS module on Bus 0 to confirm the brakes responded to EyeSight's own `ES_Brake` command. When openpilot brakes while EyeSight is not braking (or vice versa), EyeSight sees a mismatch between its own `Cruise_Brake_Active` request and VDC's `ES_Brake` feedback and throws a **`Cruise_Fault` / EyeSight disabled** warning.
+### 1.2 Prevent EyeSight Feedback Faults (`0x13c Brake_Status` & `0x40 Throttle` Bus 2 Echoes)
+- **Why this was needed:** EyeSight monitors two Bus 0 feedback signals to verify the car obeyed its ACC commands:
+  1. `0x13c Brake_Status.ES_Brake` (bit 58 = `byte[7] bit 2`) from VDC/ABS, and
+  2. `0x40 Throttle.Throttle_Cruise` / `Throttle_Combo` from the ECM.
+  When openpilot brakes or accelerates differently from EyeSight's background ACC for >0.5 s, EyeSight throws a **`Cruise_Fault` / EyeSight disabled** warning (taking PCB/LDW with it).
 - **How it works:**
-  - **Panda RX/TX (`opendbc_repo/opendbc/safety/modes/subaru.h` `L62`, `L170–L182`, `L367–L389`):**
-    - Adds `{MSG_SUBARU_Brake_Status, SUBARU_CAM_BUS, 8, .check_relay = true}` to `SUBARU_LONG_TX_MSGS` so Panda blocks stock Bus 0 → Bus 2 forwarding of `0x13c` and lets openpilot transmit the mirrored frame to Bus 2.
-    - Buffers the latest 4 Bus 0 `0x13c` frames in a timestamped ring buffer (`SUBARU_RX_RING_MAX_AGE_US = 250000U`).
-    - In `subaru_tx_hook`, every Bus 2 `0x13c` TX frame must **byte-for-byte match** a fresh (`≤ 250 ms`) Bus 0 `0x13c` frame on all bytes **except checksum, counter, and bit 58 (`0xFBU` mask on byte 7)** — guaranteeing openpilot can never alter driver brake-pedal state or other VDC signals sent to EyeSight.
-  - **Controller (`opendbc_repo/opendbc/car/subaru/carcontroller.py` `L170–L173`, `subarucan.py` `L226–L239`):**
-    - Transmits `0x13c` to Bus 2 at 50 Hz.
-    - **Critical AEB handoff:** During normal openpilot braking, `ES_Brake` mirrors EyeSight's own `ES_Brake.Cruise_Brake_Active` so EyeSight stays fault-free. **The instant live AEB triggers (`stock_aeb_active`), it switches to passing through the genuine Bus 0 VDC `Brake_Status.ES_Brake` bit** so EyeSight's AEB closed-loop monitor sees true hydraulic braking.
+  - **Panda RX/TX (`opendbc_repo/opendbc/safety/modes/subaru.h`):**
+    - Adds `{MSG_SUBARU_Brake_Status, SUBARU_CAM_BUS, ...}` and `{MSG_SUBARU_Throttle, SUBARU_CAM_BUS, ...}` to `SUBARU_LONG_TX_MSGS` with `.check_relay = true, .disable_static_blocking = true`.
+    - Buffers the latest 4 Bus 0 `0x13c` and `0x40` frames in timestamped ring buffers (`SUBARU_RX_RING_MAX_AGE_US = 250000U`).
+    - On `0x13c`, every Bus 2 TX frame must byte-match a fresh Bus 0 frame on every bit **except checksum, counter, and bit 58 (`0xFBU` mask)** — openpilot can never alter driver brake-pedal state.
+    - On `0x40`, every Bus 2 TX frame must byte-match a fresh Bus 0 frame on `Signal1`, `Engine_RPM`, `Neutral`, `Signal3`, and `Off_Accel`; only `Throttle_Cruise` and `Throttle_Combo` are editable for the Ascent's empirically measured ECM echo (`ASCENT_THROTTLE_ECHO_BP/V`), plus an optional low-speed (`< 2 m/s`, `controls_allowed`, driver pedal = 0) 5-count `Throttle_Pedal` tap to release EyeSight's standstill hold when openpilot launches.
+  - **During Live AEB:** Panda's `subaru_fwd_hook` stops blocking Bus 0 → Bus 2 for both `0x13c` and `0x40` (and blocks openpilot TX), so EyeSight immediately receives genuine, zero-latency hardware VDC + ECM feedback during AEB.
 
-### 1.3 Verbatim `0x220 ES_Brake` AEB Passthrough in Panda Safety
-- **File:** `opendbc_repo/opendbc/safety/modes/subaru.h` (`L79–L81`, `L130–L139`, `L295–L331`)
-- Normally, Panda's `subaru_tx_hook` rejects any `0x220 ES_Brake` frame with `AEB_Status != 0` (`aeb_violation`) or `Brake_Pressure > 800` (`brake_violation`), preventing rogue software from commanding emergency braking.
-- To preserve genuine factory AEB without opening a loophole for forged AEB:
-  - `subaru_rx_hook` stores the latest 2 Bus 2 EyeSight `0x220` frames with microsecond timestamps (`subaru_es_brake_data`, `subaru_es_brake_ts`).
-  - When `tx` contains `AEB_Status != 0`, `subaru_tx_hook` allows it **only if** `stock_brake_passthrough` succeeds: the TX frame must be a **verbatim byte-for-byte match** (bytes `1` high nibble and `2..7`) to a **fresh (`≤ 250 ms`)** Bus 2 EyeSight `0x220` frame that itself had `AEB_Status != 0`.
-  - This allows EyeSight's full factory AEB pressure (even above openpilot's `800` brake cap) and `AEB_Status` code to reach Bus 0 VDC untouched, while still blocking any synthesized or stale AEB frame.
+### 1.3 Atomic 5-Message Hardware AEB Handoff via `subaru_fwd_hook`
+- **File:** `opendbc_repo/opendbc/safety/modes/subaru.h` (`subaru_rx_hook`, `subaru_tx_hook`, `subaru_fwd_hook`)
+- Inspired by real-world EyeSight AEB logs from `mpurnell1/subaru-long-aeb` (where EyeSight begins pre-charge braking `50–100` counts before `AEB_Status` becomes non-zero, and expects all three longitudinal messages on one coherent counter):
+  - `SUBARU_LONG_TX_MSGS` sets `.disable_static_blocking = true` on `0x220 ES_Brake`, `0x221 ES_Distance`, `0x222 ES_Status`, `0x13c Brake_Status`, and `0x40 Throttle`, delegating forwarding to `subaru_fwd_hook`.
+  - `subaru_rx_hook` latches `safety.subaru_stock_aeb = true` whenever `stock_brake > 0 && stock_brake >= safety.subaru_brake` and **any** of these AEB/pre-collision triggers is active:
+    1. `ES_Brake.AEB_Status != 0`, **or**
+    2. Collision warning on `0x322 ES_LKAS_State` (`LKAS_Alert in {1, 2, 5}` or `LKAS_Alert_Msg == 6`), **or**
+    3. Camera pre-charge braking while ACC is off (`ES_Brake.Cruise_Brake_Active == 1 && !cruise_engaged_prev`).
+  - While `safety.subaru_stock_aeb` is latched:
+    - `subaru_fwd_hook` forwards EyeSight's untouched 3-message burst (`0x220`, `0x221`, `0x222`) directly from Bus 2 → Bus 0 **on EyeSight's own counter** with zero Python latency, and forwards genuine Bus 0 `0x13c` + `0x40` directly to Bus 2.
+    - `subaru_tx_hook` blocks all openpilot TX on those 5 IDs (while still tracking openpilot's desired `subaru_brake`), preventing any collision or torque dilution.
+  - The latch releases cleanly without chatter once the AEB/FCW event clears **and** `stock_brake <= safety.subaru_brake`. Forged `AEB_Status != 0` from openpilot is unconditionally blocked.
 
-### 1.4 Prevent Stale `ES_Brake` AEB Replay on Bus 2 Timeout
-- **Commit:** `35f4bb7`
-- **Files:** `opendbc_repo/opendbc/car/subaru/carstate.py` (`L13–L14`, `L35`, `L173–L178`), `carcontroller.py` (`L120–L122`, `L180–L182`), `subarucan.py` (`L198–L223`)
-- `CarState` tracks `_es_brake_age` at 100 Hz against `RX_STALE_FRAMES = 25` (`250 ms`, matching Panda's `SUBARU_RX_RING_MAX_AGE_US`).
-- `create_es_brake(..., allow_stock_aeb=es_brake_fresh)` only forwards EyeSight's `0x220` payload verbatim when `es_brake_fresh` is true and `AEB_Status != 0`. If Bus 2 stops sending `0x220`, Python immediately stops attempting AEB passthrough instead of replaying a stale cached `AEB_Status != 0` frame (which Panda would block after 250 ms).
+### 1.4 Stale Bus 2 RX Guard (`RX_STALE_FRAMES = 25`)
+- **Files:** `opendbc_repo/opendbc/car/subaru/carstate.py`, `carcontroller.py`
+- `CarState` tracks `_es_distance_age`, `_es_brake_age`, `_brake_status_age`, and `_throttle_age` at 100 Hz against `RX_STALE_FRAMES = 25` (`250 ms`, matching Panda's `SUBARU_RX_RING_MAX_AGE_US`), preventing stale Bus 2/Bus 0 state from driving controller latches or camera echoes on a bus dropout.
 
 ### 1.5 Never Fight Factory AEB With Openpilot Throttle / Sync Brake Lights
 - **File:** `opendbc_repo/opendbc/car/subaru/carcontroller.py` (`L121–L128`, `L176–L186`, `L200–L206`)
@@ -122,7 +127,8 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
 | Area | Details | Key Files |
 |---|---|---|
 | **Speed-Dependent Panda Safety Limits** | `Cruise_Throttle` max `3600` (`≤ 15 m/s`) ramping linearly to `5000` (`≥ 30 m/s`), `min_gas = 808` (engine brake), `inactive_gas = 1818`, `max_brake = 800` (~`-3.5 m/s²`), `max_transmission_rpm = 3600`. | `opendbc_repo/opendbc/safety/modes/subaru.h` (`L193–L210`) |
-| **Empirically Calibrated Ascent Maps** | Speed-compensated throttle/RPM cruise feedforward + piecewise hydraulic brake curve (`[-3.5, -1.5, eb] → [600, 320, 0]`, `ASCENT_BRAKE_MAX = 780`), verified to `±0.05 m/s²` across >8,000 grade-compensated samples. | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py` |
+| **Empirically Calibrated Ascent Maps + Pitch Feedforward** | Speed-compensated throttle/RPM cruise feedforward + piecewise hydraulic brake curve (`[-3.5, -1.5, eb] → [600, 320, 0]`, `ASCENT_BRAKE_MAX = 780`), verified to `±0.05 m/s²` across >8,000 grade-compensated samples, plus filtered road-pitch gravity feedforward (`sin(pitch) * g`, `±1.5 m/s²`, downhill-only during stopping so uphill stops never roll back). | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
+| **Cluster UX & Beep Polish** | Filters spurious EyeSight `LKAS_Alert == 26` (ACC disengage) and standstill `LKAS_Alert == 24` ("press brake") beeps in Alpha Long, plus 1.0 s `Car_Follow` lead-icon hold. | `opendbc_repo/opendbc/car/subaru/subarucan.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
 | **Hybrid Stop-Sign ICBM (`ICBM+S`)** | Runs verbatim EyeSight ACC + ICBM + AEB normally, temporarily overrides longitudinal for residential stop signs/red lights (`≤ 37 mph`, no lead), then bumplessly blends back to EyeSight with PID integrator reset in `PASSTHROUGH`. | `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py` |
 | **Cruise Distance Bar Sync** | Maps steering-wheel `ES_DashStatus.Cruise_Distance` (`1→Aggressive`, `2→Standard`, `3/4→Relaxed`) directly to `LongitudinalPersonality` in Alpha Long. | `opendbc_repo/opendbc/car/subaru/carstate.py`, `openpilot/selfdrive/car/card.py`, `openpilot/selfdrive/selfdrived/selfdrived.py` |
 | **Automated Panda Firmware & Safety CI** | GitHub Actions compiles `libsafety` with UBSan, runs all Subaru safety + controller unit tests, and signs/commits `panda/board/obj/panda_h7.bin.signed`. | `.github/workflows/build_panda.yml` |

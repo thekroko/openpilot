@@ -13,9 +13,9 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
 
 ### Summary of Changes vs. `sunnypilot/staging`
 - **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Driving → `long mode` = `Alpha`*):
-  - Empirically calibrated speed-compensated throttle, CVT RPM, and hydraulic brake maps for the 4,500 lb Ascent, with speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `Brake_Pressure` max 800).
-  - Camera-bus-only `0x13c Brake_Status.ES_Brake` mirroring keeps Bus 2 EyeSight fault-free during openpilot longitudinal control.
-  - Verbatim Bus 2 EyeSight AEB passthrough in Panda + controller preserves factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy), plus a configurable **EyeSight Lead-Brake Guard** (*Cruise* / *Driving* toggle) that honors drastic stereo EyeSight ACC lead braking while zeroing openpilot's PID integrator.
+  - Empirically calibrated speed-compensated throttle, CVT RPM, and piecewise hydraulic brake maps for the 4,500 lb Ascent with road-pitch gravity feedforward, speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `Brake_Pressure` max 800), and spurious EyeSight disengage/standstill beep suppression.
+  - Camera-bus-only `0x13c Brake_Status.ES_Brake` and `0x40 Throttle` echoes (with standstill hold-release tap) keep Bus 2 EyeSight fault-free during openpilot longitudinal control.
+  - Atomic hardware 5-message AEB handoff via Panda `subaru_fwd_hook` (triggered on `AEB_Status`, FCW alerts, or pre-charge braking) preserves zero-latency factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy), plus a configurable **EyeSight Lead-Brake Guard** (*Cruise* / *Driving* toggle) that honors drastic stereo EyeSight ACC lead braking while zeroing openpilot's PID integrator.
   - Steering-wheel Cruise Distance Up/Down bar sync maps Subaru `ES_DashStatus.Cruise_Distance` directly to openpilot `LongitudinalPersonality` (`1 bar → Aggressive`, `2 bars → Standard`, `3–4 bars → Relaxed`).
 - **Subaru Global Gen 1 ICBM & Hybrid Stop-Sign Mode**:
   - Full `0x221` Intelligent Cruise Button Management (ICBM) for stock EyeSight ACC (unlocking SCC-V, SCC-M, and Speed Limit Assist) with ECM button sync for Subaru's native short/long press increments.

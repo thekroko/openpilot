@@ -233,18 +233,19 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     [SubaruMsg.ES_Brake, SUBARU_MAIN_BUS],
     [SubaruMsg.ES_Status, SUBARU_MAIN_BUS],
     [SubaruMsg.Brake_Status, SUBARU_CAM_BUS],
+    [SubaruMsg.Throttle, SUBARU_CAM_BUS],
   ]
   RELAY_MALFUNCTION_ADDRS = {
     SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
                       SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
                       SubaruMsg.ES_Infotainment),
-    SUBARU_CAM_BUS: (SubaruMsg.Brake_Status,),
+    SUBARU_CAM_BUS: (SubaruMsg.Brake_Status, SubaruMsg.Throttle),
   }
   FWD_BLACKLISTED_ADDRS = {
     SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
                      SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
                      SubaruMsg.ES_Infotainment],
-    SUBARU_MAIN_BUS: [SubaruMsg.Brake_Status],
+    SUBARU_MAIN_BUS: [SubaruMsg.Brake_Status, SubaruMsg.Throttle],
   }
 
   MIN_GAS = 808
@@ -363,32 +364,33 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
                                                               {"Cruise_Throttle": self.INACTIVE_GAS, "Cruise_Resume": 1})))
 
   def test_ring_buffer_freshness_expiry_and_wraparound(self):
-    def make_es_brake(bus, bp=1500, aeb=8, cba=1, cbl=1):
-      return self.packer.make_can_msg_safety("ES_Brake", bus, {
-        "Brake_Pressure": bp, "AEB_Status": aeb, "Cruise_Brake_Active": cba, "Cruise_Brake_Lights": cbl,
-      })
-
     def make_bs(bus, es_brk=0):
       return self.packer.make_can_msg_safety("Brake_Status", bus, {
         "Signal1": 0x123456789, "ES_Brake": es_brk, "Signal2": 4, "Brake": 0, "Signal3": 0,
       })
 
+    def make_thr(bus, pedal=0, cruise=15, combo=15):
+      return self.packer.make_can_msg_safety("Throttle", bus, {
+        "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0, "Throttle_Pedal": pedal,
+        "Throttle_Cruise": cruise, "Throttle_Combo": combo, "Signal3": 5, "Off_Accel": 1,
+      })
+
     # Verify 32-bit microsecond timer wraparound works within 250 ms and expires past 250 ms
     self.safety.set_timer(0xFFFFFE00)
-    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS)))
     self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, es_brk=1)))
+    self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, pedal=0, cruise=10, combo=10)))
 
     # 768 us later across uint32 wraparound -> fresh and allowed
     self.safety.set_timer(0x00000100)
     self.safety.set_controls_allowed(False)
-    self.assertTrue(self._tx(make_es_brake(SUBARU_MAIN_BUS)))
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+    self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, pedal=0, cruise=42, combo=42)))
 
-    # >250 ms later -> expired and blocked (no stuck AEB or stale Brake_Status replay)
+    # >250 ms later -> expired and blocked (no stale Brake_Status or Throttle replay)
     self.safety.set_timer(260000)
     self.safety.set_controls_allowed(True)
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS)))
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, pedal=0, cruise=42, combo=42)))
 
   def test_brake_status_es_brake_mirror_safety(self):
     def make_bs(bus, **overrides):
@@ -421,38 +423,135 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x222222222, ES_Brake=1)))
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x333333333, ES_Brake=0)))
 
-  def test_stock_aeb_passthrough_safety(self):
+  def test_throttle_camera_echo_safety(self):
+    def make_thr(bus, **overrides):
+      vals = {
+        "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0, "Throttle_Pedal": 0,
+        "Throttle_Cruise": 10, "Throttle_Combo": 10, "Signal3": 5, "Off_Accel": 1,
+      }
+      vals.update(overrides)
+      return self.packer.make_can_msg_safety("Throttle", bus, vals)
+
+    # Blocked before any Bus 0 Throttle RX
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS)))
+
+    # Receive live Bus 0 Throttle frame
+    self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, Throttle_Pedal=0, Throttle_Cruise=10, Throttle_Combo=10)))
+
+    # Editing only Throttle_Cruise / Throttle_Combo allowed regardless of controls_allowed
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Cruise=52, Throttle_Combo=52)))
+
+    # Tampering with Engine_RPM, Neutral, Signal1, Signal3, or Off_Accel must be blocked
+    self.safety.set_controls_allowed(True)
+    for field, bad_val in [("Engine_RPM", 1801), ("Neutral", 1), ("Signal1", 4), ("Signal3", 6), ("Off_Accel", 2)]:
+      with self.subTest(field=field, bad_val=bad_val):
+        self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, **{field: bad_val})))
+
+    # Standstill hold release tap (Throttle_Pedal=5) allowed only when controls_allowed & speed < 2 m/s & driver pedal=0
+    self._set_speed_ms(0.0)
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=5, Throttle_Combo=5)))
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=6, Throttle_Combo=6)))
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=5, Throttle_Combo=5)))
+
+    # Above 2 m/s, forged Throttle_Pedal=5 is blocked
+    self._set_speed_ms(5.0)
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=5, Throttle_Combo=5)))
+
+    # When driver presses gas, exact driver pedal must pass through and cannot be altered
+    self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, Throttle_Pedal=40, Throttle_Cruise=0, Throttle_Combo=40)))
+    self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=40, Throttle_Cruise=25, Throttle_Combo=40)))
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, Throttle_Pedal=0, Throttle_Cruise=25, Throttle_Combo=25)))
+
+  def test_stock_aeb_fwd_handoff_safety(self):
     def make_es_brake(bus, bp=1500, aeb=8, cba=1, cbl=1, ca=0):
       return self.packer.make_can_msg_safety("ES_Brake", bus, {
         "Brake_Pressure": bp, "AEB_Status": aeb, "Cruise_Brake_Active": cba,
         "Cruise_Brake_Lights": cbl, "Cruise_Activated": ca,
       })
 
-    # Forged AEB blocked before Bus 2 EyeSight sends it
-    for allowed in (False, True):
-      self.safety.set_controls_allowed(allowed)
-      self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8)))
-      self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=200, aeb=8)))
+    def make_lkas_state(alert=0, alert_msg=0):
+      return self.packer.make_can_msg_safety("ES_LKAS_State", SUBARU_CAM_BUS, {
+        "LKAS_Alert": alert, "LKAS_Alert_Msg": alert_msg,
+      })
 
-    # Receive genuine Bus 2 EyeSight AEB frame (even above max_brake=800)
-    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+    def make_bs(bus, es_brk=0):
+      return self.packer.make_can_msg_safety("Brake_Status", bus, {
+        "Signal1": 0x123456789, "ES_Brake": es_brk, "Signal2": 4, "Brake": 0, "Signal3": 0,
+      })
 
-    # Verbatim passthrough allowed whether controls_allowed is False or True
-    for allowed in (False, True):
-      self.safety.set_controls_allowed(allowed)
-      self.assertTrue(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+    def make_thr(bus):
+      return self.packer.make_can_msg_safety("Throttle", bus, {
+        "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0, "Throttle_Pedal": 0,
+        "Throttle_Cruise": 10, "Throttle_Combo": 10, "Signal3": 5, "Off_Accel": 1,
+      })
 
-    # Tampering with Brake_Pressure, AEB_Status, or flags during AEB must be blocked
+    # Prime Bus 0 Brake_Status & Throttle and engage cruise (controls_allowed=True)
+    self.assertTrue(self._rx(self._pcm_status_msg(True)))
+    self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, es_brk=0)))
+    self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS)))
     self.safety.set_controls_allowed(True)
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1501, aeb=8, cba=1, cbl=1, ca=0)))
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1499, aeb=8, cba=1, cbl=1, ca=0)))
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=7, cba=1, cbl=1, ca=0)))
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=0, cbl=1, ca=0)))
 
-    # Once Bus 2 clears AEB_Status=0 for 2 frames (ring evicted), AEB TX is blocked again
+    # Normal operation: Panda blocks all 3 ES longitudinal msgs (Bus 2->0) and Bus 0->2 echoes; openpilot TX allowed
+    for addr in (SubaruMsg.ES_Brake, SubaruMsg.ES_Distance, SubaruMsg.ES_Status):
+      self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, addr))
+    for addr in (SubaruMsg.Brake_Status, SubaruMsg.Throttle):
+      self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, addr))
+    self.assertTrue(self._tx(self._send_brake_msg(200)))
+    self.assertTrue(self._tx(self._send_gas_msg(2200)))
+    self.assertTrue(self._tx(self._send_status_msg(1500)))
+
+    # Forged AEB TX from openpilot is always blocked
+    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8)))
+
+    # Ordinary EyeSight ACC braking while cruise is engaged (no FCW, AEB_Status=0) must NOT trigger AEB handoff
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=500, aeb=0, cba=1, ca=1)))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
+    self.assertTrue(self._tx(self._send_brake_msg(200)))
+
+    # Trigger 1: Live AEB_Status=8 with Brake_Pressure=1500 (>= op 200) -> atomic hardware handoff of all 5 messages
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+    for addr in (SubaruMsg.ES_Brake, SubaruMsg.ES_Distance, SubaruMsg.ES_Status):
+      self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, addr))
+    for addr in (SubaruMsg.Brake_Status, SubaruMsg.Throttle):
+      self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, addr))
+    # Openpilot TX to all 5 messages blocked while hardware AEB forwarding is active
+    self.assertFalse(self._tx(self._send_brake_msg(200)))
+    self.assertFalse(self._tx(self._send_gas_msg(1818)))
+    self.assertFalse(self._tx(self._send_status_msg(0)))
+    self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=1)))
+    self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS)))
+
+    # Holds latch while AEB_Status clears if camera brake (300) still exceeds openpilot brake (200)
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=300, aeb=0, cba=1, cbl=1, ca=0)))
+    self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
+
+    # Releases cleanly once AEB clears and camera brake drops <= openpilot brake (150 <= 200)
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=150, aeb=0, cba=1, cbl=0, ca=0)))
+    for addr in (SubaruMsg.ES_Brake, SubaruMsg.ES_Distance, SubaruMsg.ES_Status):
+      self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, addr))
+    self.assertTrue(self._tx(self._send_brake_msg(200)))
+
+    # Trigger 2: FCW alert (LKAS_Alert=1) with AEB_Status=0 and pre-charge brake (250 >= 200) latches AEB handoff
+    self.assertTrue(self._rx(make_lkas_state(alert=1)))
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=250, aeb=0, cba=1, cbl=0, ca=0)))
+    self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
+    self.assertTrue(self._rx(make_lkas_state(alert=0)))
     self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=0, aeb=0, cba=0, cbl=0, ca=0)))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
+
+    # Trigger 3: Pre-charge braking while cruise is OFF (AEB_Status=0, LKAS_Alert=0, Cruise_Brake_Active=1)
+    self.assertTrue(self._rx(self._pcm_status_msg(False)))
+    self.assertFalse(self._tx(self._send_brake_msg(100)))  # disengaged -> op subaru_brake resets to 0
+    self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=80, aeb=0, cba=1, cbl=0, ca=0)))
+    self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
     self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=0, aeb=0, cba=0, cbl=0, ca=0)))
-    self.assertFalse(self._tx(make_es_brake(SUBARU_MAIN_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
+    self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
 
 
 class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
@@ -466,6 +565,8 @@ class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafet
   _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.HYBRID_LONG
 
   def test_hybrid_eyesight_passthrough_and_icbm_buttons(self):
+    # Cruise engaged on PCM so non-AEB EyeSight ACC braking (Cruise_Brake_Active=1) is normal ACC, not pre-charge AEB
+    self.assertTrue(self._rx(self._pcm_status_msg(True)))
     es_dist = self.packer.make_can_msg_safety("ES_Distance", SUBARU_CAM_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 0, "Cruise_Resume": 0})
     es_brk = self.packer.make_can_msg_safety("ES_Brake", SUBARU_CAM_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})
     es_st = self.packer.make_can_msg_safety("ES_Status", SUBARU_CAM_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})
