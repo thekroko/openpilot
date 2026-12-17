@@ -122,12 +122,59 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
 
 ---
 
-## 3. Summary of Ascent Longitudinal & UX Calibration
+## 3. Empirical 2020 Subaru Ascent (Global Gen 1) Gas & Brake Characterization
+
+Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global Gen 1)** stock EyeSight + Alpha Longitudinal driving logs across `0–78 mph` and verified to **`±0.05 m/s²`** grade-compensated tracking accuracy across >8,000 samples (daylight CT hills & highway).
+
+### 3.1 CAN Signals & Authority Ranges
+
+| Signal | CAN ID (Bus 0) | Observed Stock / Safe Authority | Notes |
+|---|---|---|---|
+| `ES_Distance.Cruise_Throttle` | `0x221` (20 Hz) | `808` (engine brake), `1818` (zero-accel idle), up to `3550–4900` (Panda cap `3600` ≤ 15 m/s → `5000` ≥ 30 m/s) | Speed-dependent cruise hold climbs sharply with speed (`1818` at rest → `3550` at 73 mph). A Crosstrek `4100` cap under-powers the 4,500 lb Ascent on highway hills. |
+| `ES_Status.Cruise_RPM` | `0x222` (20 Hz) | `0` (`RPM_MIN` / off), `600` (`RPM_INACTIVE`), `700–2450` steady cruise, max `3600` | Commands CVT ratio target; carries meaningful torque authority alongside `Cruise_Throttle`. |
+| `ES_Brake.Brake_Pressure` | `0x220` (20 Hz) | `0` to `780` (Panda cap `800`), standstill hold `≥ 260` | Strongly nonlinear on the 4,500 lb Ascent: soft bite below ~`300 BP`, steep deceleration above ~`400 BP`. |
+| `ES_Status.Cruise_Hold` | `0x222` (20 Hz) | `1` at standstill (`vEgo == 0` while stopping), `0` otherwise | Pairs with `Brake_Pressure ≥ 260` for rock-solid hill standstill hold without creep. |
+| `ES_Brake.Cruise_Brake_Lights` / `ES_Status.Brake_Lights` / `ES_DashStatus.Brake_Lights` | `0x220` / `0x222` / `0x321` | `1` when `Brake_Pressure ≥ 70` (or live AEB) | Syncs exterior brake lamps and dash cluster car graphic. |
+| `Throttle.Throttle_Cruise` (ECM → EyeSight echo) | `0x40` (100 Hz) | `0..70` mapped from `ES_Distance.Cruise_Throttle` (`808..3900`) | See `ASCENT_THROTTLE_ECHO_BP/V` below; needed on Bus 2 so EyeSight's ECM feedback monitor stays fault-free. |
+
+### 3.2 Calibrated 2020 Ascent Lookup Tables (`values.py` & `hybrid_long.py`)
+
+**Flat-road steady cruise hold (zero net acceleration):**
+
+| Speed `vEgo` | `0 m/s` (0 mph) | `5.0 m/s` (11 mph) | `12.5 m/s` (28 mph) | `16.5 m/s` (37 mph) | `20.0 m/s` (45 mph) | `25.5 m/s` (57 mph) | `32.5 m/s` (73 mph) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Cruise_Throttle` (`ASCENT_THROTTLE_CRUISE_V`)** | `1818` | `1980` | `2380` | `2600` | `2860` | `3065` | `3550` |
+| **`Cruise_RPM` (`ASCENT_RPM_CRUISE_V`)** | `700` | `1000` | `1480` | `1560` | `1650` | `1785` | `2450` |
+
+**Positive acceleration feedforward (`accel_eff = accel + clip(sin(pitch)*g, -1.5, 1.5) >= 0`):**
+- **Throttle gain (`counts per m/s²`):** `ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]` m/s → `ASCENT_THROTTLE_GAIN_V = [650, 900, 1250, 1500]`
+- **CVT RPM gain:** `ASCENT_RPM_GAIN = 1100` RPM per `m/s²`
+- **Speed-dependent throttle ceiling (50–100 counts below Panda cap):** `15 m/s → 3550`, `30 m/s → 4900`
+
+**Engine braking → hydraulic brake handoff (`accel_eff < 0`):**
+- **Engine braking authority (`Cruise_Throttle` ramping `thr_cruise → 808`, `Cruise_RPM` ramping `rpm_cruise → 600`):**
+  - At `≤ 5 m/s` (11 mph): only **`-0.05 m/s²`** before torque-converter creep fights deceleration → hydraulic brakes must engage promptly at low speed.
+  - At `≥ 15 m/s` (34 mph): **`-0.25 m/s²`** natural engine/aero decel before hydraulic braking is needed.
+- **Piecewise hydraulic brake curve (grade-compensated):**
+  - `eb_accel` (`-0.05..-0.25 m/s²`) → **`0 BP`**
+  - **`-1.5 m/s²`** → **`320 BP`** *(linear `780 BP` over-braked medium stops by ~`0.6–0.9 m/s²`; piecewise knee at `320 BP` tracks within `±0.05 m/s²`)*
+  - **`-3.5 m/s²`** → **`600 BP`** *(verified `+0.02 m/s²` residual across `480–620 BP`)*
+  - **`-4.5 m/s²`** (steep downhill / emergency floor) → **`780 BP`** (`ASCENT_BRAKE_MAX`, safely below Panda's `800` cap)
+- **Stopping & standstill hold (`LongCtrlState.stopping`):**
+  - Forces `Cruise_Throttle = 808`, `Cruise_RPM = 600`, removes coasting deadzone (`0.0 → 0 BP`, `-1.5 → 320 BP`, `-3.5 → 600 BP`).
+  - Applies downhill grade feedforward (`min(accel, accel + accel_grade)`) while never letting uphill pitch reduce stopping brake.
+  - At `standstill`: enforces `Brake_Pressure ≥ 260` and sets `ES_Status.Cruise_Hold = 1`.
+
+**Bus 2 ECM `0x40 Throttle.Throttle_Cruise` echo curve (`ASCENT_THROTTLE_ECHO_BP/V`):**
+- `ES_Distance.Cruise_Throttle`: `[808, 1818, 2000, 2200, 2400, 2600, 2800, 3000, 3200, 3450, 3900]`
+- Expected `Throttle_Cruise`: `[0, 0, 3, 14, 21, 26, 31, 37, 43, 52, 70]`
+
+### 3.3 Summary of Additional Ascent Longitudinal & UX Enhancements
 
 | Area | Details | Key Files |
 |---|---|---|
-| **Speed-Dependent Panda Safety Limits** | `Cruise_Throttle` max `3600` (`≤ 15 m/s`) ramping linearly to `5000` (`≥ 30 m/s`), `min_gas = 808` (engine brake), `inactive_gas = 1818`, `max_brake = 800` (~`-3.5 m/s²`), `max_transmission_rpm = 3600`. | `opendbc_repo/opendbc/safety/modes/subaru.h` (`L193–L210`) |
-| **Empirically Calibrated Ascent Maps + Pitch Feedforward** | Speed-compensated throttle/RPM cruise feedforward + piecewise hydraulic brake curve (`[-3.5, -1.5, eb] → [600, 320, 0]`, `ASCENT_BRAKE_MAX = 780`), verified to `±0.05 m/s²` across >8,000 grade-compensated samples, plus filtered road-pitch gravity feedforward (`sin(pitch) * g`, `±1.5 m/s²`, downhill-only during stopping so uphill stops never roll back). | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
+| **Speed-Dependent Panda Safety Limits** | `Cruise_Throttle` max `3600` (`≤ 15 m/s`) ramping linearly to `5000` (`≥ 30 m/s`), `min_gas = 808` (engine brake), `inactive_gas = 1818`, `max_brake = 800`, `max_transmission_rpm = 3600`. | `opendbc_repo/opendbc/safety/modes/subaru.h` |
+| **Empirically Calibrated Ascent Maps + Pitch Feedforward** | Tables above (`±0.05 m/s²` across >8,000 grade-compensated samples) + filtered road-pitch gravity feedforward (`sin(pitch) * g`, `±1.5 m/s²`, downhill-only during stopping). | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
 | **Cluster UX & Beep Polish** | Filters spurious EyeSight `LKAS_Alert == 26` (ACC disengage) and standstill `LKAS_Alert == 24` ("press brake") beeps in Alpha Long, plus 1.0 s `Car_Follow` lead-icon hold. | `opendbc_repo/opendbc/car/subaru/subarucan.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
 | **Hybrid Stop-Sign ICBM (`ICBM+S`)** | Runs verbatim EyeSight ACC + ICBM + AEB normally, temporarily overrides longitudinal for residential stop signs/red lights (`≤ 37 mph`, no lead), then bumplessly blends back to EyeSight with PID integrator reset in `PASSTHROUGH`. | `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py` |
 | **Cruise Distance Bar Sync** | Maps steering-wheel `ES_DashStatus.Cruise_Distance` (`1→Aggressive`, `2→Standard`, `3/4→Relaxed`) directly to `LongitudinalPersonality` in Alpha Long. | `opendbc_repo/opendbc/car/subaru/carstate.py`, `openpilot/selfdrive/car/card.py`, `openpilot/selfdrive/selfdrived/selfdrived.py` |
