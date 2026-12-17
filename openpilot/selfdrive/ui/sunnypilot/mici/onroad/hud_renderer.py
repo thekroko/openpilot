@@ -21,7 +21,7 @@ TORQUE_ICON_SIZE = 20
 TORQUE_RING_RADIUS = 16.0
 TORQUE_RING_THICKNESS = 2.5
 
-SPEED_LIMIT_W = 76
+SPEED_LIMIT_W = 80
 SPEED_LIMIT_H = 88
 SPEED_LIMIT_TOP_Y = 8
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
@@ -144,7 +144,7 @@ class HudRendererSP(HudRenderer):
       rl.draw_circle(int(cx), int(cy + 2), radius, shadow)
       rl.draw_circle(int(cx), int(cy), radius, white)
       rl.draw_ring(rl.Vector2(cx, cy), radius - 7.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
-      font_size = 34 if len(limit_str) >= 3 else 44
+      font_size = 28 if len(limit_str) >= 3 else 38
       _draw_text_centered(self._font_bold, limit_str, font_size, cx, cy, txt_color)
     else:
       x = cx - SPEED_LIMIT_W / 2
@@ -159,8 +159,8 @@ class HudRendererSP(HudRenderer):
 
       _draw_text_centered(self._font_semi_bold, "SPEED", 13, cx, y + 16, black)
       _draw_text_centered(self._font_semi_bold, "LIMIT", 13, cx, y + 29, black)
-      font_size = 34 if len(limit_str) >= 3 else 46
-      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 61, txt_color)
+      font_size = 30 if len(limit_str) >= 3 else 42
+      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 60, txt_color)
 
   def _draw_torque_uncalibrated_icon(self, rect: rl.Rectangle) -> None:
     visible = self._show_torque_uncalibrated and self._can_draw_top_icons
