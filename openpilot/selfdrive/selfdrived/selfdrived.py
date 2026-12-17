@@ -528,7 +528,7 @@ class SelfdriveD:
     # Update personality on distance button press or external bar sync
     if self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        self.personality = self._personality_param = (self.personality - 1) % 3
+        self.personality = (self.personality - 1) % 3
         self.params.put('LongitudinalPersonality', self.personality)
         self.events.add(EventName.personalityChanged)
       elif self._personality_toast_pending:
@@ -681,8 +681,9 @@ class SelfdriveD:
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
+        changed_externally = (personality != self.personality)
         self.personality = self._personality_param = personality
-        if self.initialized:
+        if changed_externally and self.initialized and self.CP.openpilotLongitudinalControl:
           self._personality_toast_pending = True
 
       self.mads.read_params()
