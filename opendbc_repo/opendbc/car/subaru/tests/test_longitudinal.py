@@ -199,9 +199,11 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_brk["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
 
-    # Full emergency braking maps to calibrated 600 BP (-3.5 m/s^2) and stays safely within Panda 800 cap
+    # Full emergency braking maps to calibrated 680 BP (-3.5 m/s^2) and hits ASCENT_BRAKE_MAX (780) at -4.2 m/s^2
     vl_max_brk = self._step_long(_make_cc(long_active=True, accel=-3.5), _make_cs(v_ego=20.0))
     self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[0])
+    vl_ceil_brk = self._step_long(_make_cc(long_active=True, accel=-4.2), _make_cs(v_ego=20.0))
+    self.assertEqual(vl_ceil_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_MAX)
 
   def test_brake_status_mirrors_eyesight_brake_active_to_cam_bus(self):
     cp, cp_sp = _make_ascent_cp(alpha_long=True)
@@ -314,8 +316,23 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     vl_up = _run_grade(0.08, accel=0.0)
     vl_down = _run_grade(-0.08, accel=0.0)
     self.assertGreater(vl_up["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] + 300)
+    # Ascent 2.4L turbo uphill cruise RPM stays calm (~1800-2100 at 33 mph, +8% grade) rather than pegging 3600
+    self.assertGreater(vl_up["ES_Status"]["Cruise_RPM"], vl_flat["ES_Status"]["Cruise_RPM"] + 400)
+    self.assertLess(vl_up["ES_Status"]["Cruise_RPM"], 2300)
     self.assertLess(vl_down["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] - 300)
     self.assertGreater(vl_down["ES_Brake"]["Brake_Pressure"], 0)
+
+    # Mild uphill speed trim (-0.2 m/s^2 on +8% hill) stays smoothly on reduced throttle without stabbing brakes
+    vl_up_trim = _run_grade(0.08, accel=-0.2, long_state=LongCtrlState.pid, v_ego=14.0)
+    self.assertEqual(vl_up_trim["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertGreater(vl_up_trim["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+
+    # Firm uphill braking approach (accel=-1.5 in pid, e.g. uphill stop sign) gets full brake without uphill delay
+    vl_brk_flat = _run_grade(0.0, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
+    vl_brk_up = _run_grade(0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
+    vl_brk_down = _run_grade(-0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
+    self.assertEqual(vl_brk_up["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
+    self.assertGreater(vl_brk_down["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
 
     # Uphill during stopping must never reduce stopping brake below flat stopping brake
     vl_stop_flat = _run_grade(0.0, accel=-1.5, long_state=LongCtrlState.stopping, v_ego=5.0)
