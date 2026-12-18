@@ -609,6 +609,12 @@ class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafet
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
 
 
+class TestSubaruGen1TorqueLiveLongSwitchSafety(TestSubaruGen1TorqueHybridLongSafety):
+  # Live mode switch: LONG + LIVE_LONG_SWITCH enables both full Alpha Long AND verbatim Bus 2 EyeSight/ICBM passthrough
+  SAFETY_PARAM = SubaruSafetyFlags.LONG
+  _safety_param_sp = SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
+
+
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):
   ALT_MAIN_BUS = SUBARU_ALT_BUS
 

@@ -96,6 +96,8 @@ class Soundd(QuietMode):
     self._es_brake_guard_enabled = False
     self._es_guard_prev = False
     self._es_guard_last_chime = 0.0
+    self._live_long_switch_enabled = False
+    self._live_long_mode_prev: int | None = None
     self._refresh_es_brake_guard()
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
@@ -112,10 +114,18 @@ class Soundd(QuietMode):
           and cp.openpilotLongitudinalControl
           and (cp_sp.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
         )
+        self._live_long_switch_enabled = bool(
+          cp.brand == "subaru"
+          and cp.openpilotLongitudinalControl
+          and (cp_sp.flags & SubaruFlagsSP.LIVE_LONG_SWITCH)
+        )
+        self._live_long_mode_prev = None
         return
     except Exception:
       pass
     self._es_brake_guard_enabled = False
+    self._live_long_switch_enabled = False
+    self._live_long_mode_prev = None
 
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
@@ -184,21 +194,31 @@ class Soundd(QuietMode):
 
   def get_audible_alert(self, sm):
     es_guard_chime = False
-    if self._es_brake_guard_enabled and sm.updated['carOutput']:
-      es_guard_active = int(round(sm['carOutput'].actuatorsOutput.speed)) == 1
-      now = time.monotonic()
-      if es_guard_active and not self._es_guard_prev and (now - self._es_guard_last_chime) >= 2.0:
-        es_guard_chime = True
-        self._es_guard_last_chime = now
-      self._es_guard_prev = es_guard_active
+    live_mode_chime = False
+    if sm.updated['carOutput']:
+      car_out_code = int(round(sm['carOutput'].actuatorsOutput.speed))
+      if self._es_brake_guard_enabled:
+        es_guard_active = car_out_code == 1
+        now = time.monotonic()
+        if es_guard_active and not self._es_guard_prev and (now - self._es_guard_last_chime) >= 2.0:
+          es_guard_chime = True
+          self._es_guard_last_chime = now
+        self._es_guard_prev = es_guard_active
+      if self._live_long_switch_enabled:
+        live_mode = car_out_code // 10
+        if self._live_long_mode_prev is not None and live_mode != self._live_long_mode_prev:
+          live_mode_chime = True
+        self._live_long_mode_prev = live_mode
+
+    extra_alert = AudibleAlertSP.promptSingleHigh if es_guard_chime else (AudibleAlert.prompt if live_mode_chime else AudibleAlert.none)
 
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
-      if new_alert == AudibleAlert.none and es_guard_chime:
-        new_alert = AudibleAlertSP.promptSingleHigh
+      if new_alert == AudibleAlert.none and extra_alert != AudibleAlert.none:
+        new_alert = extra_alert
       self.update_alert(new_alert)
-    elif es_guard_chime and self.current_alert == AudibleAlert.none:
-      self.update_alert(AudibleAlertSP.promptSingleHigh)
+    elif extra_alert != AudibleAlert.none and self.current_alert == AudibleAlert.none:
+      self.update_alert(extra_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediateSystem)
       self.selfdrive_timeout_alert = True

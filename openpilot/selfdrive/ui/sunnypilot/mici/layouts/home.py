@@ -16,7 +16,12 @@ from openpilot.selfdrive.ui.mici.layouts.home import (
   MiciHomeLayout,
 )
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
-from openpilot.sunnypilot.system.user_defaults import SUBARU_HYBRID_STOP_SIGN_KEY, get_subpilot_pref
+from openpilot.sunnypilot.system.user_defaults import (
+  SUBARU_HYBRID_STOP_SIGN_KEY,
+  SUBARU_LIVE_LONG_MODE_KEY,
+  SUBARU_LIVE_LONG_SWITCH_KEY,
+  get_subpilot_pref,
+)
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -27,6 +32,7 @@ LONG_BADGE_ICON_GAP = 7.0
 LONG_BADGE_REFRESH_S = 0.5
 LONG_BADGE_ORANGE = rl.Color(255, 149, 0, 255)
 LONG_BADGE_YELLOW = rl.Color(255, 214, 10, 255)
+LONG_BADGE_GREEN = rl.Color(46, 204, 113, 255)
 
 
 def _build_atom_orbits(segments: int = 24, aspect: float = 0.42) -> list[list[tuple[float, float]]]:
@@ -79,7 +85,16 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     self._long_badge_last_t = now
     params = ui_state.params
     if params.get_bool("AlphaLongitudinalEnabled"):
-      self._long_badge = ("alpha", LONG_BADGE_ORANGE)
+      if bool(get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True)):
+        live_mode = str(get_subpilot_pref(SUBARU_LIVE_LONG_MODE_KEY, "alpha", params=params, force=True)).strip().lower()
+        if live_mode == "icbm":
+          self._long_badge = ("icbm", LONG_BADGE_YELLOW)
+        elif live_mode == "acc":
+          self._long_badge = ("acc", LONG_BADGE_GREEN)
+        else:
+          self._long_badge = ("alpha", LONG_BADGE_ORANGE)
+      else:
+        self._long_badge = ("alpha", LONG_BADGE_ORANGE)
     elif params.get_bool("IntelligentCruiseButtonManagement"):
       if bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True)):
         self._long_badge = ("icbm+s", LONG_BADGE_ORANGE)

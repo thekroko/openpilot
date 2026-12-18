@@ -6,6 +6,9 @@ ES_Status only when approaching a stop sign or red light with no lead car on non
 then bumplessly blends back to EyeSight + ICBM.
 """
 from enum import IntEnum
+import json
+from pathlib import Path
+import time
 import numpy as np
 
 from opendbc.car import structs
@@ -20,6 +23,58 @@ class HybridState(IntEnum):
   PASSTHROUGH = 0
   OVERRIDE = 1
   BLENDING_OUT = 2
+
+
+class LiveLongMode(IntEnum):
+  ALPHA = 0
+  ICBM = 1
+  ACC = 2
+
+
+LIVE_LONG_MODE_NAMES = {
+  "alpha": LiveLongMode.ALPHA,
+  "icbm": LiveLongMode.ICBM,
+  "acc": LiveLongMode.ACC,
+}
+
+_LIVE_PREFS_PATH = Path("/data/params/subpilot_prefs.json")
+_LIVE_MODE_CACHE: LiveLongMode = LiveLongMode.ALPHA
+_LIVE_MODE_MTIME: float | None = None
+_LIVE_MODE_LAST_CHECK: float = 0.0
+_LIVE_MODE_CHECK_INTERVAL_S = 0.5
+
+
+def parse_live_long_mode(val) -> LiveLongMode:
+  if isinstance(val, LiveLongMode):
+    return val
+  if isinstance(val, str):
+    return LIVE_LONG_MODE_NAMES.get(val.strip().lower(), LiveLongMode.ALPHA)
+  return LiveLongMode.ALPHA
+
+
+def read_live_long_mode_pref(force: bool = False) -> LiveLongMode:
+  """Read SubaruLiveLongMode from /data/params/subpilot_prefs.json without requiring openpilot imports."""
+  global _LIVE_MODE_CACHE, _LIVE_MODE_MTIME, _LIVE_MODE_LAST_CHECK
+  now = time.monotonic()
+  if not force and (now - _LIVE_MODE_LAST_CHECK) < _LIVE_MODE_CHECK_INTERVAL_S:
+    return _LIVE_MODE_CACHE
+  _LIVE_MODE_LAST_CHECK = now
+  try:
+    st = _LIVE_PREFS_PATH.stat()
+  except OSError:
+    _LIVE_MODE_MTIME = None
+    _LIVE_MODE_CACHE = LiveLongMode.ALPHA
+    return _LIVE_MODE_CACHE
+  if not force and _LIVE_MODE_MTIME is not None and st.st_mtime_ns == _LIVE_MODE_MTIME:
+    return _LIVE_MODE_CACHE
+  try:
+    data = json.loads(_LIVE_PREFS_PATH.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+      _LIVE_MODE_CACHE = parse_live_long_mode(data.get("SubaruLiveLongMode", "alpha"))
+      _LIVE_MODE_MTIME = st.st_mtime_ns
+  except Exception:
+    pass
+  return _LIVE_MODE_CACHE
 
 
 # Entry/exit thresholds (20 Hz ticks)
