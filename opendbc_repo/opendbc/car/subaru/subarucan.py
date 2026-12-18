@@ -76,7 +76,8 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
 
 
 def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert, left_line, right_line, left_lane_depart, right_lane_depart,
-                         long_enabled = False, long_active = False, standstill = False):
+                         long_enabled = False, long_active = False, standstill = False,
+                         lat_active = False, cruise_available = False):
   values = {s: es_lkas_state_msg[s] for s in [
     "CHECKSUM",
     "LKAS_Alert_Msg",
@@ -136,20 +137,29 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
     elif right_lane_depart:
       values["LKAS_Alert"] = 11  # Right lane departure dash alert
 
-  if enabled:
-    values["LKAS_ACTIVE"] = 1  # Show LKAS lane lines
-    values["LKAS_Dash_State"] = 2  # Green enabled indicator
-  else:
-    values["LKAS_Dash_State"] = 0  # LKAS Not enabled
+  # Obstacle Detected, flashing red with repeated beeps on the cluster (wins over LDW)
+  if long_enabled and visual_alert == VisualAlert.fcw:
+    values["LKAS_Alert"] = 2
 
-  values["LKAS_Left_Line_Visible"] = int(left_line)
-  values["LKAS_Right_Line_Visible"] = int(right_line)
+  if enabled or lat_active:
+    values["LKAS_ACTIVE"] = 1  # Show LKAS lane lines
+    # Cluster only draws colored lane lines when Enable is set (EyeSight holds these at 0 while openpilot steers)
+    values["LKAS_Left_Line_Enable"] = 1
+    values["LKAS_Right_Line_Enable"] = 1
+
+  # 2 = green (actively steering), 1 = white (standby while cruise main available), 0 = off
+  values["LKAS_Dash_State"] = 2 if lat_active else (1 if (cruise_available or enabled) else 0)
+  # 0 = grey/off, 1 = white (engaged without active steer), 2 = green (actively steering)
+  line_color = 2 if lat_active else (1 if enabled else 0)
+  values["LKAS_Left_Line_Visible"] = line_color if left_line else 0
+  values["LKAS_Right_Line_Visible"] = line_color if right_line else 0
 
   return packer.make_can_msg("ES_LKAS_State", CanBus.main, values)
 
 
 def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible,
-                         cruise_set_speed = 0, brake_lights = False, pcb_off = True):
+                         cruise_set_speed = 0, brake_lights = False, pcb_off = True,
+                         brake_pressed = False, standstill = False):
   values = {s: dashstatus_msg[s] for s in [
     "CHECKSUM",
     "PCB_Off",
@@ -182,19 +192,26 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
   values["COUNTER"] = frame % 0x10
 
   if long_enabled:
-    values["Cruise_State"] = 0
-    # TODO: Cruise_Activated_dash should respect gas pressed and standstill stock behavior
-    values["Cruise_Activated_Dash"] = enabled
-    values["Cruise_Disengaged_Dash"] = 0
+    # Preserve genuine EyeSight temporary-blind stop (camera can't see) while clearing stale soft-disable/status icon
+    temporary_stop = bool(values["PCB_Off"] and values["LDW_Off"] and values["Cruise_Soft_Disable"])
+    # Bit 0 is HOLD (renders native Subaru HOLD badge on cluster when stopped; 3 would add READY)
+    values["Cruise_State"] = 1 if (long_active and standstill) else 0
+    # Green while openpilot owns gas/brake; white whenever Cruise Main is on in standby or gas override
+    values["Cruise_Activated_Dash"] = int(long_active)
+    values["Cruise_Disengaged_Dash"] = int(bool(values["Cruise_On"]) and not long_active)
     values["Car_Follow"] = int(lead_visible)
 
-    values["PCB_Off"] = int(pcb_off)
-    values["LDW_Off"] = 0
+    values["PCB_Off"] = int(pcb_off or temporary_stop)
+    if not (temporary_stop or values["Cruise_Fault"]):
+      values["LDW_Off"] = 0
+    if not temporary_stop:
+      values["Cruise_Soft_Disable"] = 0
+    values["Cruise_Status_Msg"] = 0
     values["Cruise_Fault"] = 0
-    values["Brake_Lights"] = int(brake_lights)
+    values["Brake_Lights"] = int(bool(values["Brake_Lights"]) or brake_pressed or brake_lights)
     if values["Cruise_Set_Speed"] == 0 and cruise_set_speed > 0:
       values["Cruise_Set_Speed"] = cruise_set_speed
-  elif brake_lights:
+  elif brake_lights or brake_pressed:
     values["Brake_Lights"] = 1
 
   # Filter stock LKAS disabled and Keep hands on steering wheel OFF alerts

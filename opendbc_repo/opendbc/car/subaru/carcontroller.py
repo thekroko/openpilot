@@ -260,15 +260,18 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
         pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
                        CS.es_dashstatus_msg.get("PCB_Off", 0))
         dash_brake_lights = (cruise_brake >= 70) or stock_aeb_active if self.CP.openpilotLongitudinalControl else self.hybrid_braking
+        brake_pressed = bool(getattr(CS.out, "brakePressed", False))
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         self.CP.openpilotLongitudinalControl, CC.longActive, dash_lead_visible,
-                                                        CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off))
+                                                        CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off,
+                                                        brake_pressed=brake_pressed, standstill=CS.out.standstill))
 
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart,
                                                         long_enabled=self.CP.openpilotLongitudinalControl,
-                                                        long_active=CC.longActive, standstill=CS.out.standstill))
+                                                        long_active=CC.longActive, standstill=CS.out.standstill,
+                                                        lat_active=CC.latActive, cruise_available=CS.out.cruiseState.available))
 
         if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
           can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))

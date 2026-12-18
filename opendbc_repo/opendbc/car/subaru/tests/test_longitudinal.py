@@ -20,10 +20,11 @@ def _make_ascent_cp(alpha_long: bool):
   return cp, cp_sp
 
 
-def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
+def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55, brake_pressed=False):
   out = SimpleNamespace(
     vEgo=v_ego,
     standstill=standstill,
+    brakePressed=brake_pressed,
     steeringTorque=0.0,
     steeringRateDeg=0.0,
     carFaultedNonCritical=False,
@@ -78,7 +79,8 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55):
   )
 
 
-def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False, orientation_ned=()):
+def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=False, orientation_ned=(),
+             lat_active=False, left_lane=False, right_lane=False, visual_alert=structs.CarControl.HUDControl.VisualAlert.none):
   actuators = structs.CarControl.Actuators.new_message(
     torque=0.0,
     accel=accel,
@@ -86,15 +88,15 @@ def _make_cc(long_active=True, accel=0.0, long_state=LongCtrlState.pid, cancel=F
   ).as_reader()
   return SimpleNamespace(
     enabled=long_active,
-    latActive=False,
+    latActive=lat_active,
     longActive=long_active,
     orientationNED=orientation_ned,
     actuators=actuators,
     hudControl=SimpleNamespace(
       leadVisible=False,
-      visualAlert=structs.CarControl.HUDControl.VisualAlert.none,
-      leftLaneVisible=False,
-      rightLaneVisible=False,
+      visualAlert=visual_alert,
+      leftLaneVisible=left_lane,
+      rightLaneVisible=right_lane,
       leftLaneDepart=False,
       rightLaneDepart=False,
     ),
@@ -395,6 +397,47 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     _, sends_mov = ctrl.update(_make_cc(long_active=True), SimpleNamespace(), cs_mov, 0)
     parser.update([(2, [(a, d, b) for a, d, b in sends_mov if b == CanBus.main])])
     self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Alert"], 24)
+
+  def test_cluster_dash_and_lkas_indicators(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("ES_DashStatus", 10), ("ES_LKAS_State", 10)], CanBus.main)
+
+    # Active steering + Alpha Long moving: green LKAS icon, green lane lines, green cruise, no HOLD
+    cs = _make_cs(v_ego=15.0, standstill=False, brake_pressed=False)
+    ctrl.frame = 0
+    _, sends = ctrl.update(_make_cc(long_active=True, lat_active=True, left_lane=True, right_lane=True), SimpleNamespace(), cs, 0)
+    parser.update([(0, [(a, d, b) for a, d, b in sends if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Dash_State"], 2)
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Left_Line_Enable"], 1)
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Right_Line_Enable"], 1)
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Left_Line_Visible"], 2)
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Right_Line_Visible"], 2)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_Activated_Dash"], 1)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_Disengaged_Dash"], 0)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_State"], 0)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Brake_Lights"], 0)
+
+    # Standstill hold with Alpha Long active -> Cruise_State=1 (HOLD badge)
+    cs_stop = _make_cs(v_ego=0.0, standstill=True, brake_pressed=False)
+    ctrl.frame = 0
+    _, sends_stop = ctrl.update(_make_cc(long_active=True, accel=-0.5, long_state=LongCtrlState.stopping), SimpleNamespace(), cs_stop, 0)
+    parser.update([(1, [(a, d, b) for a, d, b in sends_stop if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_State"], 1)
+
+    # Cruise Main ON standby + manual brake pedal + FCW -> white LKAS/cruise icons, cluster brake lights ON, FCW alert=2
+    cs_brk = _make_cs(v_ego=15.0, standstill=False, brake_pressed=True)
+    ctrl.frame = 0
+    _, sends_brk = ctrl.update(
+      _make_cc(long_active=False, lat_active=False, visual_alert=structs.CarControl.HUDControl.VisualAlert.fcw),
+      SimpleNamespace(), cs_brk, 0,
+    )
+    parser.update([(2, [(a, d, b) for a, d, b in sends_brk if b == CanBus.main])])
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Dash_State"], 1)
+    self.assertEqual(parser.vl["ES_LKAS_State"]["LKAS_Alert"], 2)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_Activated_Dash"], 0)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_Disengaged_Dash"], 1)
+    self.assertEqual(parser.vl["ES_DashStatus"]["Brake_Lights"], 1)
 
   def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
