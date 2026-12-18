@@ -39,11 +39,12 @@ HYBRID_ES_GREEN = rl.Color(46, 204, 113, 255)
 HYBRID_OP_BLUE = rl.Color(45, 140, 255, 255)
 HYBRID_BLEND_AMBER = rl.Color(245, 166, 35, 255)
 
-LIVE_PILL_W = 68
-LIVE_PILL_H = 28
-LIVE_PILL_MARGIN_X = 20
-LIVE_PILL_MARGIN_Y = 14
-LIVE_PILL_HIT_PAD = 14
+LIVE_PILL_W = 94
+LIVE_PILL_H = 38
+LIVE_PILL_MARGIN_X = 52  # clear of ConfidenceBall column (rect.width - 48..rect.width - 4)
+LIVE_PILL_MARGIN_Y = 12
+LIVE_PILL_FONT_SIZE = 22
+LIVE_PILL_HIT_PAD = 18
 LIVE_MODE_CYCLE = ("alpha", "icbm", "acc")
 LIVE_MODE_STYLE = {
   "alpha": ("ALPHA", rl.Color(255, 149, 0, 255), rl.Color(20, 20, 20, 255)),
@@ -297,8 +298,8 @@ class HudRendererSP(HudRenderer):
       display_label = label
 
     rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
-    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 2.0 if pending else 1.5, border)
-    _draw_text_centered(self._font_bold, display_label, 14, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 2.5 if pending else 2.0, border)
+    _draw_text_centered(self._font_bold, display_label, LIVE_PILL_FONT_SIZE, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
 
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
