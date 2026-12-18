@@ -59,10 +59,11 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
       apply_brake = max(apply_brake, CarControllerParams.ASCENT_STANDSTILL_MIN_BRAKE)
       cruise_hold = True
   else:
-    # Smoothly taper uphill grade relief to zero as braking deepens (0.0 -> -1.0 m/s^2) so uphill stop-sign approaches
-    # don't delay brake bite, while mild uphill cruise trims (e.g. -0.2 m/s^2) stay smooth and downhill grade always assists.
+    # Smoothly taper uphill grade relief from 1.0x down to 0.5x as braking deepens (0.0 -> -1.0 m/s^2):
+    # keeps mild uphill cruise trims smooth, avoids delayed uphill stop-sign bite, and prevents double-counting
+    # full hill gravity on steep uphill stops (LongCtrlState.stopping still keeps 0.0x uphill relief).
     if accel_grade > 0.0 and accel < 0.0:
-      grade_eff = accel_grade * float(np.interp(accel, [-1.0, 0.0], [0.0, 1.0]))
+      grade_eff = accel_grade * float(np.interp(accel, [-1.0, 0.0], [0.5, 1.0]))
     else:
       grade_eff = accel_grade
     accel_eff = accel + grade_eff
