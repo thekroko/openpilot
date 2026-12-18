@@ -45,7 +45,7 @@ LIVE_PILL_MARGIN_X = 52  # clear of ConfidenceBall column (rect.width - 48..rect
 LIVE_PILL_MARGIN_Y = 12
 LIVE_PILL_FONT_SIZE = 22
 LIVE_PILL_HIT_PAD = 18
-LIVE_MODE_CYCLE = ("alpha", "icbm", "acc")
+LIVE_MODE_CYCLE = ("acc", "icbm", "alpha")
 LIVE_MODE_STYLE = {
   "alpha": ("ALPHA", rl.Color(255, 149, 0, 255), rl.Color(20, 20, 20, 255)),
   "icbm": ("ICBM", rl.Color(255, 214, 10, 255), rl.Color(20, 20, 20, 255)),

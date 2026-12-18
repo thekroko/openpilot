@@ -53,6 +53,12 @@ def _initialize_neural_network_lateral_control(CP: structs.CarParams, CP_SP: str
   return enabled
 
 
+def _default_scc_params_if_unset(params: Params) -> None:
+  for key in ("SmartCruiseControlVision", "SmartCruiseControlMap"):
+    if params.get(key) is None:
+      params.put_bool(key, True, block=True)
+
+
 def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params | None = None) -> None:
   if params is None:
     params = Params()
@@ -61,6 +67,7 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
   if icbm_enabled and CP_SP.intelligentCruiseButtonManagementAvailable and not CP.openpilotLongitudinalControl:
     CP_SP.pcmCruiseSpeed = False
     if CP.brand == "subaru":
+      _default_scc_params_if_unset(params)
       CP_SP.safetyParam |= SubaruSafetyFlagsSP.ICBM
       if CP.carFingerprint == "SUBARU_ASCENT" and get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True):
         CP_SP.flags |= SubaruFlagsSP.HYBRID_LONG.value
@@ -71,6 +78,7 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
     if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True):
       CP_SP.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
     if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True):
+      _default_scc_params_if_unset(params)
       CP_SP.flags |= SubaruFlagsSP.LIVE_LONG_SWITCH.value
       CP_SP.safetyParam |= SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
       # Keep openpilot's desired v_cruise independent of temporary ICBM ECM curve/SLA speed dips
