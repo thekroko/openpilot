@@ -219,8 +219,10 @@ class AugmentedRoadView(CameraView):
       self._offroad_sublabel.set_text("to use subpilot")
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # Don't trigger click callback if bookmark was triggered
+    # Don't trigger click callback if bookmark was triggered or live longitudinal pill consumed tap
     if not self._bookmark_icon.interacting():
+      if hasattr(self._hud_renderer, "handle_live_long_tap") and self._hud_renderer.handle_live_long_tap(mouse_pos):
+        return
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):

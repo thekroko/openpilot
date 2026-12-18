@@ -16,11 +16,15 @@ from openpilot.common.swaglog import cloudlog
 SHOW_SPEED_LIMIT_SIGN_KEY = "ShowSpeedLimitSign"
 SUBARU_HYBRID_STOP_SIGN_KEY = "SubaruHybridStopSign"
 SUBARU_EYESIGHT_BRAKE_GUARD_KEY = "SubaruEyeSightBrakeGuard"
+SUBARU_LIVE_LONG_SWITCH_KEY = "SubaruLiveLongSwitch"
+SUBARU_LIVE_LONG_MODE_KEY = "SubaruLiveLongMode"
 
 SUBPILOT_PREFS_DEFAULTS: dict[str, Any] = {
   SHOW_SPEED_LIMIT_SIGN_KEY: True,
   SUBARU_HYBRID_STOP_SIGN_KEY: False,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY: False,
+  SUBARU_LIVE_LONG_SWITCH_KEY: False,
+  SUBARU_LIVE_LONG_MODE_KEY: "alpha",
 }
 
 _PREFS_CACHE: dict[str, Any] = {}

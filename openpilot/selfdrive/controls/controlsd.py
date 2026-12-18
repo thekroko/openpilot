@@ -70,6 +70,11 @@ class Controls(ControlsExt):
       and self.CP.openpilotLongitudinalControl
       and (self.CP_SP.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
     )
+    self._subaru_live_long_switch = bool(
+      self.CP.brand == "subaru"
+      and self.CP.openpilotLongitudinalControl
+      and (self.CP_SP.flags & SubaruFlagsSP.LIVE_LONG_SWITCH)
+    )
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
@@ -147,10 +152,12 @@ class Controls(ControlsExt):
       self.LoC.reset()
 
     # Keep longitudinal PID integrator zeroed while EyeSight is holding longitudinal control
-    # (Hybrid PASSTHROUGH or Alpha Longitudinal EyeSight Lead-Brake Guard intervention)
+    # (Hybrid PASSTHROUGH, Alpha Longitudinal EyeSight Lead-Brake Guard, or Live Mode Switch ICBM/ACC)
+    car_out_code = int(round(self.sm['carOutput'].actuatorsOutput.speed))
     es_holding_long = (
-      (self._subaru_hybrid_long and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 0)
-      or (self._subaru_es_brake_guard and int(round(self.sm['carOutput'].actuatorsOutput.speed)) == 1)
+      (self._subaru_hybrid_long and car_out_code == 0)
+      or (self._subaru_es_brake_guard and car_out_code == 1)
+      or (self._subaru_live_long_switch and car_out_code >= 10)
     )
     if es_holding_long:
       self.LoC.reset()

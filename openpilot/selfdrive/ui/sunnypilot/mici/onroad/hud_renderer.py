@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import math
 import raylib_nb as rl
 
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
@@ -13,7 +14,12 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
-from openpilot.sunnypilot.system.user_defaults import SHOW_SPEED_LIMIT_SIGN_KEY, get_subpilot_pref
+from openpilot.sunnypilot.system.user_defaults import (
+  SHOW_SPEED_LIMIT_SIGN_KEY,
+  SUBARU_LIVE_LONG_MODE_KEY,
+  get_subpilot_pref,
+  set_subpilot_pref,
+)
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
@@ -32,6 +38,19 @@ HYBRID_PILL_H = 24
 HYBRID_ES_GREEN = rl.Color(46, 204, 113, 255)
 HYBRID_OP_BLUE = rl.Color(45, 140, 255, 255)
 HYBRID_BLEND_AMBER = rl.Color(245, 166, 35, 255)
+
+LIVE_PILL_W = 68
+LIVE_PILL_H = 28
+LIVE_PILL_MARGIN_X = 20
+LIVE_PILL_MARGIN_Y = 14
+LIVE_PILL_HIT_PAD = 14
+LIVE_MODE_CYCLE = ("alpha", "icbm", "acc")
+LIVE_MODE_STYLE = {
+  "alpha": ("ALPHA", rl.Color(255, 149, 0, 255), rl.Color(20, 20, 20, 255)),
+  "icbm": ("ICBM", rl.Color(255, 214, 10, 255), rl.Color(20, 20, 20, 255)),
+  "acc": ("ACC", rl.Color(46, 204, 113, 255), rl.Color(20, 20, 20, 255)),
+}
+LIVE_CODE_TO_MODE = {0: "alpha", 1: "icbm", 2: "acc"}
 
 
 def _draw_text_centered(font: rl.Font, text: str, size: int, cx: float, cy: float, color: rl.Color) -> None:
@@ -59,6 +78,10 @@ class HudRendererSP(HudRenderer):
     self._hybrid_state: int = 0
     self._hybrid_mode_active: bool = False
     self._es_guard_active: bool = False
+    self._live_long_switch_active: bool = False
+    self._live_long_active_mode: str = "alpha"
+    self._live_long_requested_mode: str = "alpha"
+    self._live_pill_rect: rl.Rectangle | None = None
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -104,7 +127,22 @@ class HudRendererSP(HudRenderer):
       cp is not None and cp.brand == "subaru" and cp.openpilotLongitudinalControl
       and cp_sp is not None and (cp_sp.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
     )
-    if self._hybrid_mode_active and ui_state.received_since_started("carOutput"):
+    self._live_long_switch_active = bool(
+      cp is not None and cp.brand == "subaru" and cp.openpilotLongitudinalControl
+      and cp_sp is not None and (cp_sp.flags & SubaruFlagsSP.LIVE_LONG_SWITCH)
+    )
+    if self._live_long_switch_active:
+      req = str(get_subpilot_pref(SUBARU_LIVE_LONG_MODE_KEY, "alpha", params=ui_state.params)).strip().lower()
+      self._live_long_requested_mode = req if req in LIVE_MODE_STYLE else "alpha"
+      if ui_state.received_since_started("carOutput"):
+        code = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed))
+        self._live_long_active_mode = LIVE_CODE_TO_MODE.get(code // 10, "alpha")
+        self._es_guard_active = es_guard_enabled and code == 1
+      else:
+        self._live_long_active_mode = self._live_long_requested_mode
+        self._es_guard_active = False
+      self._hybrid_state = 0
+    elif self._hybrid_mode_active and ui_state.received_since_started("carOutput"):
       self._hybrid_state = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed))
       self._es_guard_active = False
     elif es_guard_enabled and ui_state.received_since_started("carOutput"):
@@ -220,9 +258,52 @@ class HudRendererSP(HudRenderer):
     rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.5, border)
     _draw_text_centered(self._font_bold, label, 13, cx, cy, txt_color)
 
+  def handle_live_long_tap(self, mouse_pos) -> bool:
+    if not self._live_long_switch_active or self._live_pill_rect is None:
+      return False
+    r = self._live_pill_rect
+    if (r.x - LIVE_PILL_HIT_PAD <= mouse_pos.x <= r.x + r.width + LIVE_PILL_HIT_PAD and
+        r.y - LIVE_PILL_HIT_PAD <= mouse_pos.y <= r.y + r.height + LIVE_PILL_HIT_PAD):
+      cur = self._live_long_requested_mode if self._live_long_requested_mode in LIVE_MODE_CYCLE else "alpha"
+      next_mode = LIVE_MODE_CYCLE[(LIVE_MODE_CYCLE.index(cur) + 1) % len(LIVE_MODE_CYCLE)]
+      self._live_long_requested_mode = next_mode
+      set_subpilot_pref(SUBARU_LIVE_LONG_MODE_KEY, next_mode, params=ui_state.params, bump_version=False)
+      return True
+    return False
+
+  def _draw_live_long_pill(self, rect: rl.Rectangle) -> None:
+    if not self._live_long_switch_active:
+      self._live_pill_rect = None
+      return
+    x = rect.x + rect.width - LIVE_PILL_W - LIVE_PILL_MARGIN_X
+    y = rect.y + rect.height - LIVE_PILL_H - LIVE_PILL_MARGIN_Y
+    pill = rl.Rectangle(x, y, LIVE_PILL_W, LIVE_PILL_H)
+    self._live_pill_rect = pill
+
+    pending = self._live_long_requested_mode != self._live_long_active_mode
+    show_mode = self._live_long_requested_mode if pending else self._live_long_active_mode
+    label, accent, fg = LIVE_MODE_STYLE.get(show_mode, LIVE_MODE_STYLE["alpha"])
+
+    if pending:
+      pulse = 0.55 + 0.45 * (0.5 - 0.5 * math.cos(rl.get_time() * 8.0))
+      bg = rl.Color(0, 0, 0, 190)
+      border = rl.fade(accent, pulse)
+      txt_color = rl.fade(accent, 0.95)
+      display_label = f">{label}"
+    else:
+      bg = rl.fade(accent, 0.90)
+      border = rl.Color(255, 255, 255, 210)
+      txt_color = fg
+      display_label = label
+
+    rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 2.0 if pending else 1.5, border)
+    _draw_text_centered(self._font_bold, display_label, 14, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
+
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self.blind_spot_indicators.render(rect)
     self._draw_speed_limit(rect)
     self._draw_torque_uncalibrated_icon(rect)
     self._draw_hybrid_badge(rect)
+    self._draw_live_long_pill(rect)

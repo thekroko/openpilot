@@ -41,6 +41,7 @@ from openpilot.sunnypilot.system.user_defaults import (
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
   SUBARU_HYBRID_STOP_SIGN_KEY,
+  SUBARU_LIVE_LONG_SWITCH_KEY,
   get_subpilot_pref,
   set_subpilot_pref,
 )
@@ -180,7 +181,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY):
+  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY, SUBARU_LIVE_LONG_SWITCH_KEY):
     if virtual_key not in keys:
       keys.append(virtual_key)
   return keys
@@ -235,6 +236,9 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
         value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True) else b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key == SUBARU_LIVE_LONG_SWITCH_KEY:
+        value = b"1" if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key in available_keys:
         value = get_param_as_byte(key)
@@ -310,6 +314,20 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
           cloudlog.warning("sunnylinkd.saveParams: ignored SubaruEyeSightBrakeGuard while onroad")
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.subaru_eyesight_brake_guard.exception {e}")
+      continue
+
+    if key == SUBARU_LIVE_LONG_SWITCH_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        if params.get_bool("IsOffroad"):
+          set_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, enabled, params=params, bump_version=False)
+        else:
+          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruLiveLongSwitch while onroad")
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.subaru_live_long_switch.exception {e}")
       continue
 
     try:

@@ -439,6 +439,83 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(parser.vl["ES_DashStatus"]["Cruise_Disengaged_Dash"], 1)
     self.assertEqual(parser.vl["ES_DashStatus"]["Brake_Lights"], 1)
 
+  def test_live_long_switch_alpha_icbm_acc_and_off_acc_gate(self):
+    from opendbc.sunnypilot.car.subaru.hybrid_long import LiveLongMode
+    SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
+
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    cp_sp.flags |= SubaruFlagsSP.LIVE_LONG_SWITCH.value
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    self.assertTrue(ctrl.live_long_switch_enabled)
+
+    def _cc_sp(btn=SendButtonState.none, v_target=55):
+      return SimpleNamespace(intelligentCruiseButtonManagement=SimpleNamespace(sendButton=btn, vTarget=v_target))
+
+    # Start in ALPHA while engaged
+    ctrl._live_long_mode_override = LiveLongMode.ALPHA
+    cs = _make_cs(v_ego=20.0, set_speed_cluster=55)
+    cs.es_distance_msg["Cruise_Throttle"] = 4100
+    cs.es_brake_msg.update({"Brake_Pressure": 450, "Cruise_Brake_Active": 1})
+    cs.es_status_msg["Cruise_RPM"] = 2500
+    cs.brake_status_msg["ES_Brake"] = 0
+    ctrl.frame = 0
+    act, sends = ctrl.update(_make_cc(long_active=True, accel=-1.5), _cc_sp(), cs, 0)
+    self.assertEqual(act.speed, 0.0)
+    vl = _decode_sends(sends)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[1])  # openpilot controls brake
+
+    # Request ACC while ACC is still engaged -> must NOT switch mid-ACC
+    ctrl._live_long_mode_override = LiveLongMode.ACC
+    ctrl.frame = 0
+    act_hold, sends_hold = ctrl.update(_make_cc(long_active=True, accel=-1.5), _cc_sp(), cs, 0)
+    self.assertEqual(act_hold.speed, 0.0)
+    self.assertEqual(_decode_sends(sends_hold)["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[1])
+
+    # Disengage ACC -> commits immediately to ACC (act.speed=20.0, verbatim Bus 2 EyeSight passthrough)
+    cs_off = _make_cs(v_ego=20.0, set_speed_cluster=55)
+    cs_off.out.cruiseState.enabled = False
+    cs_off.es_distance_msg["Cruise_Throttle"] = 4100
+    cs_off.es_brake_msg.update({"Brake_Pressure": 450, "Cruise_Brake_Active": 1})
+    cs_off.es_status_msg["Cruise_RPM"] = 2500
+    ctrl.frame = 0
+    act_acc, sends_acc = ctrl.update(_make_cc(long_active=False, accel=0.0, lat_active=True, left_lane=True), _cc_sp(), cs_off, 0)
+    self.assertEqual(act_acc.speed, 20.0)
+    vl_acc = _decode_sends(sends_acc)
+    self.assertEqual(vl_acc["ES_Distance"]["Cruise_Throttle"], 4100)
+    self.assertEqual(vl_acc["ES_Brake"]["Brake_Pressure"], 450)
+    self.assertEqual(vl_acc["ES_Status"]["Cruise_RPM"], 2500)
+
+    # Re-engage ACC while in ACC mode -> stays verbatim EyeSight passthrough, ignores openpilot accel
+    ctrl.frame = 0
+    act_acc2, sends_acc2 = ctrl.update(_make_cc(long_active=True, accel=-2.0), _cc_sp(), cs, 0)
+    self.assertEqual(act_acc2.speed, 20.0)
+    self.assertEqual(_decode_sends(sends_acc2)["ES_Distance"]["Cruise_Throttle"], 4100)
+    self.assertEqual(_decode_sends(sends_acc2)["ES_Brake"]["Brake_Pressure"], 450)
+
+    # Disengage -> switch to ICBM (act.speed=10.0) -> re-engage pulses Cruise_Resume=1 while keeping verbatim brake/status
+    ctrl._live_long_mode_override = LiveLongMode.ICBM
+    ctrl.frame = 0
+    act_icbm_off, _ = ctrl.update(_make_cc(long_active=False, accel=0.0), _cc_sp(), cs_off, 0)
+    self.assertEqual(act_icbm_off.speed, 10.0)
+    ctrl.frame = 0
+    act_icbm, sends_icbm = ctrl.update(_make_cc(long_active=True, accel=-1.0), _cc_sp(SendButtonState.increase, v_target=65), cs, 0)
+    self.assertEqual(act_icbm.speed, 10.0)
+    vl_icbm = _decode_sends(sends_icbm)
+    self.assertEqual(vl_icbm["ES_Distance"]["Cruise_Throttle"], 4100)
+    self.assertEqual(vl_icbm["ES_Distance"]["Cruise_Resume"], 1)
+    self.assertEqual(vl_icbm["ES_Brake"]["Brake_Pressure"], 450)
+    self.assertEqual(vl_icbm["ES_Status"]["Cruise_RPM"], 2500)
+
+    # Disengage -> switch back to ALPHA -> full openpilot longitudinal restored
+    ctrl._live_long_mode_override = LiveLongMode.ALPHA
+    ctrl.frame = 0
+    act_back_off, _ = ctrl.update(_make_cc(long_active=False, accel=0.0), _cc_sp(), cs_off, 0)
+    self.assertEqual(act_back_off.speed, 0.0)
+    ctrl.frame = 0
+    act_back, sends_back = ctrl.update(_make_cc(long_active=True, accel=-1.5), _cc_sp(), cs, 0)
+    self.assertEqual(act_back.speed, 0.0)
+    self.assertEqual(_decode_sends(sends_back)["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[1])
+
   def test_carstate_ignores_eyesight_standstill_in_openpilot_long(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
     addr, dat, _ = packer.make_can_msg("ES_DashStatus", CanBus.camera, {"Cruise_State": 3})

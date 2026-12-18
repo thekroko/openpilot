@@ -509,9 +509,11 @@ static safety_config subaru_init(uint16_t param) {
   subaru_common_init();
 
   if (safety_setup.subaru_longitudinal) {
-    // Openpilot longitudinal is mutually exclusive with ICBM, Hybrid, and EyeSight Stop-and-Go
+    // Openpilot longitudinal is mutually exclusive with standalone ICBM, Hybrid, and EyeSight Stop-and-Go,
+    // unless LIVE_LONG_SWITCH (bit 3) explicitly enables live on-road EyeSight passthrough + ICBM buttons.
+    const uint16_t SUBARU_PARAM_SP_LIVE_LONG = 8;
     safety_setup.subaru_icbm = false;
-    safety_setup.subaru_hybrid_long = false;
+    safety_setup.subaru_hybrid_long = GET_FLAG(safety_setup.current_safety_param_sp, SUBARU_PARAM_SP_LIVE_LONG);
     safety_setup.subaru_stop_and_go = false;
   } else if (safety_setup.subaru_gen2) {
     safety_setup.subaru_icbm = false;
@@ -527,11 +529,19 @@ static safety_config subaru_init(uint16_t param) {
     };
     ret = BUILD_SAFETY_CFG(subaru_gen2_rx_checks, SUBARU_GEN2_TX_MSGS);
   } else if (safety_setup.subaru_longitudinal) {
-    static const RxCheck subaru_long_rx_checks[] = {
-      SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
-      SUBARU_LONG_RX_CHECKS
-    };
-    ret = BUILD_SAFETY_CFG(subaru_long_rx_checks, subaru_long_tx_msgs);
+    if (safety_setup.subaru_hybrid_long) {
+      static const RxCheck subaru_live_long_rx_checks[] = {
+        SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
+        SUBARU_HYBRID_RX_CHECKS
+      };
+      ret = BUILD_SAFETY_CFG(subaru_live_long_rx_checks, subaru_long_tx_msgs);
+    } else {
+      static const RxCheck subaru_long_rx_checks[] = {
+        SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)
+        SUBARU_LONG_RX_CHECKS
+      };
+      ret = BUILD_SAFETY_CFG(subaru_long_rx_checks, subaru_long_tx_msgs);
+    }
   } else if (safety_setup.subaru_hybrid_long) {
     static const RxCheck subaru_hybrid_rx_checks[] = {
       SUBARU_COMMON_RX_CHECKS(SUBARU_MAIN_BUS)

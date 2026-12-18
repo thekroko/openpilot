@@ -11,6 +11,7 @@ from opendbc.car.can_definitions import CanData
 from opendbc.car.subaru import subarucan
 from opendbc.car.subaru.values import CanBus, SubaruFlags
 from opendbc.sunnypilot.car.intelligent_cruise_button_management_interface_base import IntelligentCruiseButtonManagementInterfaceBase
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 
 SendButtonState = structs.IntelligentCruiseButtonManagement.SendButtonState
 
@@ -46,10 +47,10 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
   @property
   def icbm_enabled(self) -> bool:
     # Evaluated dynamically because card.py calls setup_interfaces() (which sets
-    # CP_SP.pcmCruiseSpeed = False) *after* CarController.__init__ runs inside get_car().
+    # CP_SP.pcmCruiseSpeed = False / LIVE_LONG_SWITCH) *after* CarController.__init__ runs inside get_car().
+    live_icbm = bool(self.CP.openpilotLongitudinalControl and (self.CP_SP.flags & SubaruFlagsSP.LIVE_LONG_SWITCH))
     return (
-      not self.CP_SP.pcmCruiseSpeed
-      and not self.CP.openpilotLongitudinalControl
+      ((not self.CP_SP.pcmCruiseSpeed and not self.CP.openpilotLongitudinalControl) or live_icbm)
       and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID))
     )
 

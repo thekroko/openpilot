@@ -16,7 +16,8 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
   - Empirically calibrated speed-compensated throttle, CVT RPM, and piecewise hydraulic brake maps for the 4,500 lb Ascent with road-pitch gravity feedforward, speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `Brake_Pressure` max 800), and spurious EyeSight disengage/standstill beep suppression.
   - Camera-bus-only `0x13c Brake_Status.ES_Brake` and `0x40 Throttle` echoes (with standstill hold-release tap) keep Bus 2 EyeSight fault-free during openpilot longitudinal control.
   - Atomic hardware 5-message AEB handoff via Panda `subaru_fwd_hook` (triggered on `AEB_Status`, FCW alerts, or pre-charge braking) preserves zero-latency factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy), plus a configurable **EyeSight Lead-Brake Guard** (*Cruise* / *Driving* toggle) that honors drastic stereo EyeSight ACC lead braking while zeroing openpilot's PID integrator.
-  - Steering-wheel Cruise Distance Up/Down bar sync maps Subaru `ES_DashStatus.Cruise_Distance` directly to openpilot `LongitudinalPersonality` (`1 bar → Aggressive`, `2 bars → Standard`, `3–4 bars → Relaxed`).
+  - Steering-wheel Cruise Distance Up/Down bar sync maps Subaru `ES_DashStatus.Cruise_Distance` directly to openpilot `LongitudinalPersonality` (`1 bar → Aggressive`, `2 bars → Standard`, `3–4 bars → Relaxed`), plus green cluster lane lines, green/white standby icons, standstill `HOLD`, and cluster FCW alerts.
+  - Optional gated **On-Road Live Long Switch** (*Settings → Driving → `live long switch`*, offroad toggle) adds a bottom-right driving HUD tap pill (`ALPHA` orange / `ICBM` yellow / `ACC` green) to switch mid-drive once ACC is disengaged.
 - **Subaru Global Gen 1 ICBM & Hybrid Stop-Sign Mode**:
   - Full `0x221` Intelligent Cruise Button Management (ICBM) for stock EyeSight ACC (unlocking SCC-V, SCC-M, and Speed Limit Assist) with ECM button sync for Subaru's native short/long press increments.
   - Optional gated **Hybrid Stop-Sign ICBM** (`ICBM+S`) mode: runs stock EyeSight ACC + ICBM + AEB for highway/lead driving, temporarily overrides braking/throttle for residential stop signs/red lights with bumpless handback, and displays a top-right `ES`/`OP` HUD pill plus synced cluster brake lights.
@@ -26,7 +27,7 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
   - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`).
 - **Comma 4 (`mici`) UI**:
-  - Rebranded on-device title to `subpilot`.
+  - Rebranded on-device title to `subpilot` with a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ icbm+s` / `⚛ icbm` / `⚛ acc`).
   - Added top-center map speed limit sign (with dedicated display toggle on device & sunnylink), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).
 - **Automated CI & Panda Firmware**:
   - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and ICBM/longitudinal/hybrid controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.

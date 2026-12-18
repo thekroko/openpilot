@@ -16,6 +16,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import set_
 from openpilot.sunnypilot.system.user_defaults import (
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
   SUBARU_HYBRID_STOP_SIGN_KEY,
+  SUBARU_LIVE_LONG_SWITCH_KEY,
   get_subpilot_pref,
 )
 
@@ -69,6 +70,9 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
   elif CP.brand == "subaru" and CP.openpilotLongitudinalControl and CP.carFingerprint == "SUBARU_ASCENT":
     if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True):
       CP_SP.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
+    if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True):
+      CP_SP.flags |= SubaruFlagsSP.LIVE_LONG_SWITCH.value
+      CP_SP.safetyParam |= SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
 
 
 def _initialize_torque_lateral_control(CI: CarInterfaceBase, CP: structs.CarParams, enforce_torque: bool, nnlc_enabled: bool) -> None:
