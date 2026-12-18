@@ -8,16 +8,121 @@ import math
 
 import raylib_nb as rl
 
-from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
+from openpilot.selfdrive.ui.mici.layouts.home import (
+  HOME_PADDING,
+  WAKE_ICON_DURATION,
+  WAKE_ICON_STAGGER,
+  WAKE_ICONS_START,
+  MiciHomeLayout,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
-from openpilot.system.ui.lib.application import FontWeight
+from openpilot.sunnypilot.system.user_defaults import SUBARU_HYBRID_STOP_SIGN_KEY, get_subpilot_pref
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets.label import UnifiedLabel
+
+LONG_BADGE_FONT_SIZE = 32
+LONG_BADGE_ICON_RADIUS = 12.0
+LONG_BADGE_ICON_GAP = 7.0
+LONG_BADGE_REFRESH_S = 0.5
+LONG_BADGE_ORANGE = rl.Color(255, 149, 0, 255)
+LONG_BADGE_YELLOW = rl.Color(255, 214, 10, 255)
+
+
+def _build_atom_orbits(segments: int = 24, aspect: float = 0.42) -> list[list[tuple[float, float]]]:
+  orbits = []
+  for deg in (0.0, 60.0, 120.0):
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    pts = []
+    for i in range(segments + 1):
+      theta = 2.0 * math.pi * i / segments
+      ex = math.cos(theta)
+      ey = math.sin(theta) * aspect
+      pts.append((ex * ca - ey * sa, ex * sa + ey * ca))
+    orbits.append(pts)
+  return orbits
+
+
+_ATOM_ORBITS = _build_atom_orbits()
+
+
+def _draw_atom_icon(cx: float, cy: float, radius: float, color: rl.Color):
+  for pts in _ATOM_ORBITS:
+    for i in range(len(pts) - 1):
+      x1, y1 = pts[i]
+      x2, y2 = pts[i + 1]
+      rl.draw_line_ex(
+        rl.Vector2(cx + x1 * radius, cy + y1 * radius),
+        rl.Vector2(cx + x2 * radius, cy + y2 * radius),
+        1.8,
+        color,
+      )
+  rl.draw_circle_v(rl.Vector2(cx, cy), max(2.2, radius * 0.22), color)
 
 
 class MiciHomeLayoutSP(MiciHomeLayout):
   def __init__(self):
     super().__init__()
     self._openpilot_label = UnifiedLabel("subpilot", font_size=88, font_weight=FontWeight.AUDIOWIDE, max_width=480, wrap_text=False)
+    self._long_badge: tuple[str, rl.Color] | None = None
+    self._long_badge_last_t: float = -1.0
+
+  def show_event(self):
+    super().show_event()
+    self._long_badge_last_t = -1.0
+
+  def _refresh_long_badge(self):
+    now = rl.get_time()
+    if self._long_badge_last_t >= 0.0 and (now - self._long_badge_last_t) < LONG_BADGE_REFRESH_S:
+      return
+    self._long_badge_last_t = now
+    params = ui_state.params
+    if params.get_bool("AlphaLongitudinalEnabled"):
+      self._long_badge = ("alpha", LONG_BADGE_ORANGE)
+    elif params.get_bool("IntelligentCruiseButtonManagement"):
+      if bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True)):
+        self._long_badge = ("icbm+s", LONG_BADGE_ORANGE)
+      else:
+        self._long_badge = ("icbm", LONG_BADGE_YELLOW)
+    else:
+      self._long_badge = None
+
+  def _render(self, rect):
+    wake_progress = None
+    if self._wake_pending and abs(self.rect.x) < self.rect.width / 2:
+      wake_progress = 0.0
+    elif self._wake_start is not None:
+      visible_icons = sum(1 for w in self._status_bar_layout.widgets if w.is_visible)
+      wake_progress = self._wake_progress(WAKE_ICONS_START + visible_icons * WAKE_ICON_STAGGER, WAKE_ICON_DURATION)
+
+    super()._render(rect)
+
+    self._refresh_long_badge()
+    if self._long_badge is None:
+      return
+
+    label_text, color = self._long_badge
+    font = gui_app.font(FontWeight.SEMI_BOLD)
+    text_size = measure_text_cached(font, label_text, LONG_BADGE_FONT_SIZE)
+    icon_d = LONG_BADGE_ICON_RADIUS * 2.0
+    total_w = icon_d + LONG_BADGE_ICON_GAP + text_size.x
+
+    badge_x = self.rect.x + self.rect.width - HOME_PADDING - total_w
+    alert_count = self._alert_count_callback() if self._alert_count_callback else 0
+    if alert_count > 0:
+      badge_y = self.rect.y + self.rect.height - self._alerts_pill.rect.height - text_size.y - 6
+    else:
+      badge_y = self.rect.y + self.rect.height - 48 + (48 - text_size.y) / 2
+
+    icon_cx = badge_x + LONG_BADGE_ICON_RADIUS
+    icon_cy = badge_y + text_size.y / 2.0
+    _draw_atom_icon(icon_cx, icon_cy, LONG_BADGE_ICON_RADIUS, color)
+    rl.draw_text_ex(font, label_text, rl.Vector2(badge_x + icon_d + LONG_BADGE_ICON_GAP, badge_y), LONG_BADGE_FONT_SIZE, 0, color)
+
+    if wake_progress is not None and wake_progress < 1.0:
+      pad = 4
+      self._fade_in(rl.Rectangle(badge_x - pad, badge_y - pad, total_w + pad * 2, text_size.y + pad * 2), wake_progress)
 
   def _set_chestnut_visibility(self):
     usb_connected = ui_state.usb_connected

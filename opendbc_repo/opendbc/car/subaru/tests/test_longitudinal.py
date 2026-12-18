@@ -327,11 +327,13 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_up_trim["ES_Brake"]["Brake_Pressure"], 0)
     self.assertGreater(vl_up_trim["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
 
-    # Firm uphill braking approach (accel=-1.5 in pid, e.g. uphill stop sign) gets full brake without uphill delay
+    # Firm uphill braking approach (accel=-1.5 in pid on +8% hill) applies 0.5x uphill grade credit:
+    # crisp hydraulic bite (>200 BP) without double-counting full hill gravity (so less than flat 310 BP)
     vl_brk_flat = _run_grade(0.0, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
     vl_brk_up = _run_grade(0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
     vl_brk_down = _run_grade(-0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
-    self.assertEqual(vl_brk_up["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
+    self.assertGreater(vl_brk_up["ES_Brake"]["Brake_Pressure"], 200)
+    self.assertLess(vl_brk_up["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
     self.assertGreater(vl_brk_down["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
 
     # Uphill during stopping must never reduce stopping brake below flat stopping brake

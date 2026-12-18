@@ -152,7 +152,7 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
 - **Speed-dependent throttle ceiling (50–100 counts below Panda cap):** `15 m/s → 3550`, `30 m/s → 4900`
 
 **Engine braking → hydraulic brake handoff (`accel_eff < 0`):**
-- **Uphill braking protection:** When `accel_grade > 0` and `accel < 0`, uphill grade credit smoothly tapers from `1.0×` at `0.0 m/s²` down to `0.0×` at `-1.0 m/s²` (monotonic & continuous), keeping mild uphill speed trims smooth while preventing delayed brake onset on uphill stop-sign approaches. Downhill grade (`accel_grade < 0`) always applies `1.0×` braking assistance.
+- **Uphill braking protection:** When `accel_grade > 0` and `accel < 0`, uphill grade credit smoothly tapers from `1.0×` at `0.0 m/s²` down to `0.5×` at `-1.0 m/s²` (monotonic & continuous), keeping mild uphill speed trims smooth and preserving crisp uphill stop-sign bite without double-counting full hill gravity on steep climbs (`LongCtrlState.stopping` still uses `0.0×` uphill relief). Downhill grade (`accel_grade < 0`) always applies `1.0×` braking assistance.
 - **Engine braking authority (`Cruise_Throttle` ramping `thr_cruise → 808`, `Cruise_RPM` ramping `rpm_cruise → 600`):**
   - At `≤ 5 m/s` (11 mph): only **`-0.05 m/s²`** before torque-converter creep fights deceleration → hydraulic brakes must engage promptly at low speed.
   - At `≥ 15 m/s` (34 mph): **`-0.25 m/s²`** natural engine/aero decel before hydraulic braking is needed.
