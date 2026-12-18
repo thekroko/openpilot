@@ -292,13 +292,17 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
           if bool(getattr(CS, "throttle_seen", False)):
             can_sends.append(subarucan.create_throttle_echo(self.packer, self.frame, CS.throttle_msg,
                                                             int(CS.throttle_msg.get("Throttle_Cruise", 0)), 0))
-          if self.frame % 5 == 0 and CS.es_distance_seen:
-            can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg, False, False, 0))
-            can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg, False, False, 0))
-            if self._live_long_mode == LiveLongMode.ICBM:
-              can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, self.frame, pcm_cancel_cmd))
-            else:
-              can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, CanBus.main, pcm_cancel_cmd, False))
+          if self.frame % 5 == 0:
+            es_status_fresh = bool(getattr(CS, "es_status_seen", CS.es_distance_seen))
+            if es_status_fresh:
+              can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg, False, False, 0))
+            if es_brake_fresh:
+              can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg, False, False, 0))
+            if CS.es_distance_seen:
+              if self._live_long_mode == LiveLongMode.ICBM:
+                can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, self.frame, pcm_cancel_cmd))
+              else:
+                can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, CanBus.main, pcm_cancel_cmd, False))
       else:
         self._gas_tap_frames = 0
         if self.hybrid_enabled:
@@ -317,7 +321,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       if self.frame % 10 == 0:
         pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
                        CS.es_dashstatus_msg.get("PCB_Off", 0))
-        dash_brake_lights = (cruise_brake >= 70) or stock_aeb_active if effective_alpha else self.hybrid_braking
+        dash_brake_lights = ((cruise_brake >= 70) or stock_aeb_active) if effective_alpha else (self.hybrid_braking or stock_aeb_active)
         brake_pressed = bool(getattr(CS.out, "brakePressed", False))
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         effective_alpha, CC.longActive, dash_lead_visible,

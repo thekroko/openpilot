@@ -244,10 +244,14 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
   def test_cancel_clears_brake_active_and_sets_inactive_throttle(self):
     cs = _make_cs(v_ego=20.0)
     cs.es_distance_msg["Cruise_EPB"] = 1
+    cs.es_distance_msg["Cruise_Set"] = 1
+    cs.es_distance_msg["Cruise_Resume"] = 1
     vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), cs)
     self.assertEqual(vl["ES_Distance"]["Cruise_Cancel"], 1)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
     self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 0)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Set"], 0)
+    self.assertEqual(vl["ES_Distance"]["Cruise_Resume"], 0)
     self.assertEqual(vl["ES_Distance"]["Cruise_EPB"], 0)
 
   def test_dashstatus_preserves_cluster_set_speed_on_eyesight_zero(self):
@@ -629,29 +633,33 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     cs.update(parsers)  # subscribe lazy CANParser signals
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
+    self.assertFalse(cs.es_status_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
 
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
     a_d, d_d, _ = packer.make_can_msg("ES_Distance", CanBus.camera, {"COUNTER": 1})
     a_b, d_b, _ = packer.make_can_msg("ES_Brake", CanBus.camera, {"COUNTER": 1})
+    a_es, d_es, _ = packer.make_can_msg("ES_Status", CanBus.camera, {"COUNTER": 1})
     a_s, d_s, _ = packer.make_can_msg("Brake_Status", CanBus.main, {"COUNTER": 1})
     a_t, d_t, _ = packer.make_can_msg("Throttle", CanBus.main, {"COUNTER": 1})
-    parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera)])])
+    parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera), (a_es, d_es, CanBus.camera)])])
     parsers[Bus.pt].update([(0, [(a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main)])])
     cs.update(parsers)
     self.assertTrue(cs.es_distance_seen)
     self.assertTrue(cs.es_brake_seen)
+    self.assertTrue(cs.es_status_seen)
     self.assertTrue(cs.brake_status_seen)
     self.assertTrue(cs.throttle_seen)
 
-    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all four expire to False
+    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all five expire to False
     for _ in range(RX_STALE_FRAMES + 1):
       parsers[Bus.cam].update([(0, [])])
       parsers[Bus.pt].update([(0, [])])
       cs.update(parsers)
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
+    self.assertFalse(cs.es_status_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
 
