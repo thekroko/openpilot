@@ -259,7 +259,7 @@ class HudRendererSP(HudRenderer):
     _draw_text_centered(self._font_bold, label, 13, cx, cy, txt_color)
 
   def handle_live_long_tap(self, mouse_pos) -> bool:
-    if not self._live_long_switch_active or self._live_pill_rect is None:
+    if not ui_state.started or not self._live_long_switch_active or self._live_pill_rect is None:
       return False
     r = self._live_pill_rect
     if (r.x - LIVE_PILL_HIT_PAD <= mouse_pos.x <= r.x + r.width + LIVE_PILL_HIT_PAD and

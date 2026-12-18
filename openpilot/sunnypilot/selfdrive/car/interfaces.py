@@ -73,6 +73,8 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
     if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True):
       CP_SP.flags |= SubaruFlagsSP.LIVE_LONG_SWITCH.value
       CP_SP.safetyParam |= SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
+      # Keep openpilot's desired v_cruise independent of temporary ICBM ECM curve/SLA speed dips
+      CP_SP.pcmCruiseSpeed = False
 
 
 def _initialize_torque_lateral_control(CI: CarInterfaceBase, CP: structs.CarParams, enforce_torque: bool, nnlc_enabled: bool) -> None:

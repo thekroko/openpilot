@@ -33,10 +33,12 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.angle_rate_calulator = CanSignalRateCalculator(50)
     self._es_distance_age = RX_STALE_FRAMES + 1
     self._es_brake_age = RX_STALE_FRAMES + 1
+    self._es_status_age = RX_STALE_FRAMES + 1
     self._brake_status_age = RX_STALE_FRAMES + 1
     self._throttle_age = RX_STALE_FRAMES + 1
     self.es_distance_seen = False
     self.es_brake_seen = False
+    self.es_status_seen = False
     self.brake_status_seen = False
     self.throttle_seen = False
     self.brake_status_msg = {}
@@ -194,6 +196,11 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
                        (cp_es_distance.vl["ES_Brake"]["Brake_Pressure"] != 0)
 
         self.es_status_msg = copy.copy(cp_es_brake.vl["ES_Status"])
+        if len(cp_es_brake.vl_all["ES_Status"]["COUNTER"]) > 0:
+          self._es_status_age = 0
+        elif self._es_status_age <= RX_STALE_FRAMES:
+          self._es_status_age += 1
+        self.es_status_seen = self._es_status_age <= RX_STALE_FRAMES
         self.cruise_control_msg = copy.copy(cp_cruise.vl["CruiseControl"])
 
     if not (self.CP.flags & SubaruFlags.HYBRID):

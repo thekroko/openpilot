@@ -66,6 +66,9 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
     values["Cruise_Cancel"] = 1
     values["Cruise_Throttle"] = 1818 # inactive throttle
     values["Cruise_Brake_Active"] = 0
+    values["Cruise_Set"] = 0
+    values["Cruise_Resume"] = 0
+    values["Cruise_EPB"] = 0
   else:
     if cruise_set is not None:
       values["Cruise_Set"] = int(cruise_set)
