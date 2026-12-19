@@ -34,13 +34,16 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self._es_distance_age = RX_STALE_FRAMES + 1
     self._es_brake_age = RX_STALE_FRAMES + 1
     self._es_status_age = RX_STALE_FRAMES + 1
+    self._brake_pressure_age = RX_STALE_FRAMES + 1
     self._brake_status_age = RX_STALE_FRAMES + 1
     self._throttle_age = RX_STALE_FRAMES + 1
     self.es_distance_seen = False
     self.es_brake_seen = False
     self.es_status_seen = False
+    self.brake_pressure_seen = False
     self.brake_status_seen = False
     self.throttle_seen = False
+    self.brake_pressure_msg = {}
     self.brake_status_msg = {}
     self.throttle_msg = {}
     self.cruise_set_speed_cluster = 0
@@ -84,6 +87,12 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
       elif self._brake_status_age <= RX_STALE_FRAMES:
         self._brake_status_age += 1
       self.brake_status_seen = self._brake_status_age <= RX_STALE_FRAMES
+      self.brake_pressure_msg = copy.copy(cp_brakes.vl["Brake_Pressure_L_R"])
+      if len(cp_brakes.vl_all["Brake_Pressure_L_R"]["COUNTER"]) > 0:
+        self._brake_pressure_age = 0
+      elif self._brake_pressure_age <= RX_STALE_FRAMES:
+        self._brake_pressure_age += 1
+      self.brake_pressure_seen = self._brake_pressure_age <= RX_STALE_FRAMES
 
     cp_es_distance = cp_alt if self.CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID) else cp_cam
     if not (self.CP.flags & SubaruFlags.HYBRID):

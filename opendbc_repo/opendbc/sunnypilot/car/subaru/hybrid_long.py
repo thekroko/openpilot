@@ -91,6 +91,10 @@ HYBRID_BLEND_MAX_TICKS = 60        # 3.0 s ceiling waiting for EyeSight throttle
 # Empirically measured Ascent ECM Throttle_Cruise response to EyeSight ES_Distance.Cruise_Throttle
 ASCENT_THROTTLE_ECHO_BP = [808, 1818, 2000, 2200, 2400, 2600, 2800, 3000, 3200, 3450, 3900]
 ASCENT_THROTTLE_ECHO_V = [0, 0, 3, 14, 21, 26, 31, 37, 43, 52, 70]
+# Empirically measured Ascent VDC 0x138 Brake_Pressure_L_R (bar) vs EyeSight 0x220 ES_Brake.Brake_Pressure
+ASCENT_BRAKE_PRESSURE_ECHO_BP = [0, 20, 40, 70, 100, 150, 220, 300, 400, 600, 800]
+ASCENT_BRAKE_PRESSURE_ECHO_V = [0, 0, 1, 3, 5, 8, 13, 18, 25, 38, 51]
+ASCENT_VDC_BRAKE_ACTIVE_BP = 50
 GAS_TAP_PEDAL = 5
 GAS_TAP_MAX_FRAMES = 200  # 2.0 s at 100 Hz
 
@@ -189,13 +193,30 @@ class SubaruHybridLongController:
     if not CS.es_distance_seen:
       self._reset_hybrid()
 
-    # 50 Hz: Bus 0 -> Bus 2 Brake_Status mirror (mask ES_Brake only while overriding, genuine VDC otherwise)
-    if frame % 2 == 0 and CS.brake_status_seen:
-      if self.hybrid_state != HybridState.PASSTHROUGH and not stock_aeb_active:
-        es_brake_to_cam = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
-      else:
-        es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0))
-      can_sends.append(subarucan.create_brake_status(packer, frame // 2, CS.brake_status_msg, es_brake_to_cam))
+    # 50 Hz: Bus 0 -> Bus 2 Brake_Status & Brake_Pressure_L_R mirror (EyeSight-matched while overriding, genuine VDC otherwise)
+    if frame % 2 == 0:
+      spoof_vdc_to_cam = (
+        self.hybrid_state != HybridState.PASSTHROUGH
+        and not stock_aeb_active
+        and not bool(getattr(CS.out, "brakePressed", False))
+        and es_brake_fresh
+      )
+      es_bp = int(CS.es_brake_msg.get("Brake_Pressure", 0)) if bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0)) else 0
+      if CS.brake_status_seen:
+        if self.hybrid_state != HybridState.PASSTHROUGH and not stock_aeb_active:
+          es_brake_to_cam = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+        else:
+          es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0))
+        vdc_brake_active = (es_bp >= ASCENT_VDC_BRAKE_ACTIVE_BP) if spoof_vdc_to_cam else None
+        can_sends.append(subarucan.create_brake_status(packer, frame // 2, CS.brake_status_msg, es_brake_to_cam,
+                                                       vdc_brake_active=vdc_brake_active))
+      if bool(getattr(CS, "brake_pressure_seen", False)):
+        if spoof_vdc_to_cam:
+          bp_bar = int(round(np.interp(es_bp, ASCENT_BRAKE_PRESSURE_ECHO_BP, ASCENT_BRAKE_PRESSURE_ECHO_V)))
+          can_sends.append(subarucan.create_brake_pressure_echo(packer, frame // 2, CS.brake_pressure_msg,
+                                                                brake_1=bp_bar, brake_2=bp_bar))
+        else:
+          can_sends.append(subarucan.create_brake_pressure_echo(packer, frame // 2, CS.brake_pressure_msg))
 
     # 100 Hz: Bus 0 -> Bus 2 Throttle echo (verbatim in PASSTHROUGH, EyeSight-matched during OVERRIDE/BLENDING_OUT)
     if bool(getattr(CS, "throttle_seen", False)):

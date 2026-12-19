@@ -21,6 +21,7 @@
     .has_steer_req_tolerance = true,                                                  \
   }
 
+#define MSG_SUBARU_Brake_Pressure_L_R    0x138U
 #define MSG_SUBARU_Brake_Status          0x13cU
 #define MSG_SUBARU_CruiseControl         0x240U
 #define MSG_SUBARU_Throttle              0x40U
@@ -59,6 +60,7 @@
   {MSG_SUBARU_ES_Brake,          SUBARU_MAIN_BUS, 8, .check_relay = true, .disable_static_blocking = true}, \
   {MSG_SUBARU_ES_Distance,       SUBARU_MAIN_BUS, 8, .check_relay = true, .disable_static_blocking = true}, \
   {MSG_SUBARU_ES_Status,         SUBARU_MAIN_BUS, 8, .check_relay = true, .disable_static_blocking = true}, \
+  {MSG_SUBARU_Brake_Pressure_L_R, SUBARU_CAM_BUS, 8, .check_relay = true, .disable_static_blocking = true}, \
   {MSG_SUBARU_Brake_Status,      SUBARU_CAM_BUS,  8, .check_relay = true, .disable_static_blocking = true}, \
   {MSG_SUBARU_Throttle,          SUBARU_CAM_BUS,  8, .check_relay = true, .disable_static_blocking = true}, \
 
@@ -78,10 +80,12 @@
   {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 #define SUBARU_LONG_RX_CHECKS \
+  {.msg = {{MSG_SUBARU_Brake_Pressure_L_R, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_Brake,        SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
 #define SUBARU_HYBRID_RX_CHECKS \
+  {.msg = {{MSG_SUBARU_Brake_Pressure_L_R, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_Brake,        SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_Distance,     SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{MSG_SUBARU_ES_Status,       SUBARU_CAM_BUS,  8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -185,6 +189,19 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
 
     safety.vehicle_moving = (fr | rr | rl | fl) != 0U;
     UPDATE_VEHICLE_SPEED(((float)(fr + rr + rl + fl) * 0.25f) * 0.057f * KPH_TO_MS);
+  }
+
+  if (msg_matches(msg, MSG_SUBARU_Brake_Pressure_L_R, alt_main_bus)) {
+    if (safety_setup.subaru_longitudinal || safety_setup.subaru_hybrid_long) {
+      safety.subaru_brake_pressure_idx = (safety.subaru_brake_pressure_idx + 1U) & 3U;
+      safety.subaru_brake_pressure_ts[safety.subaru_brake_pressure_idx] = safety_ts;
+      for (uint32_t i = 0U; i < 8U; i++) {
+        safety.subaru_brake_pressure_data[safety.subaru_brake_pressure_idx][i] = msg->data[i];
+      }
+      if (safety.subaru_brake_pressure_count < 4U) {
+        safety.subaru_brake_pressure_count++;
+      }
+    }
   }
 
   if (msg_matches(msg, MSG_SUBARU_Brake_Status, alt_main_bus)) {
@@ -404,7 +421,37 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
     violation = safety.subaru_stock_aeb || (!stock_status_passthrough && (!(rpm_valid || rpm_inactive) || hold_violation));
   }
 
-  // Mirror fresh (<250 ms) Bus 0 Brake_Status -> Bus 2 EyeSight with only ES_Brake (bit 58 = byte 7 bit 2) editable.
+  // Mirror fresh (<250 ms) Bus 0 Brake_Pressure_L_R -> Bus 2 EyeSight with Steering_Angle and bytes 1..5
+  // preserved verbatim, allowing Brake_1/Brake_2 (bytes 6..7) to match EyeSight's own brake command (<=80 bar)
+  // or pass Bus 0 verbatim. Blocked during stock AEB so subaru_fwd_hook forwards genuine VDC feedback.
+  if (subaru_long_or_hybrid && (msg->addr == MSG_SUBARU_Brake_Pressure_L_R)) {
+    bool valid_brake_pressure = false;
+    if (!safety.subaru_stock_aeb) {
+      for (uint8_t slot = 0U; slot < safety.subaru_brake_pressure_count; slot++) {
+        uint8_t idx = (safety.subaru_brake_pressure_idx + 4U - slot) & 3U;
+        if (safety_get_ts_elapsed(safety_ts, safety.subaru_brake_pressure_ts[idx]) > SUBARU_RX_RING_MAX_AGE_US) {
+          continue;
+        }
+        const uint8_t *rx_data = safety.subaru_brake_pressure_data[idx];
+        bool bp_ok = ((msg->data[6] == rx_data[6]) && (msg->data[7] == rx_data[7])) ||
+                     ((msg->data[6] <= 80U) && (msg->data[7] <= 80U));
+        bool match =
+          bp_ok &&
+          ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+          (msg->data[2] == rx_data[2]) &&
+          (msg->data[3] == rx_data[3]) &&
+          (msg->data[4] == rx_data[4]) &&
+          (msg->data[5] == rx_data[5]);
+        if (match) {
+          valid_brake_pressure = true;
+        }
+      }
+    }
+    violation = !valid_brake_pressure;
+  }
+
+  // Mirror fresh (<250 ms) Bus 0 Brake_Status -> Bus 2 EyeSight with ES_Brake (bit 58 = byte 7 bit 2) and
+  // VDC active hydraulic brake bits (byte 1 bits 6..7 = 0xC0 or 0x00) editable.
   // Blocked during stock AEB so subaru_fwd_hook forwards genuine Bus 0 VDC feedback directly to EyeSight.
   if (subaru_long_or_hybrid && (msg->addr == MSG_SUBARU_Brake_Status)) {
     bool valid_brake_status = false;
@@ -415,8 +462,11 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
           continue;
         }
         const uint8_t *rx_data = safety.subaru_brake_status_data[idx];
+        uint8_t tx_b1_hi = msg->data[1] & 0xC0U;
+        bool b1_hi_ok = (tx_b1_hi == (rx_data[1] & 0xC0U)) || (tx_b1_hi == 0x00U) || (tx_b1_hi == 0xC0U);
         bool match =
-          ((msg->data[1] & 0xF0U) == (rx_data[1] & 0xF0U)) &&
+          b1_hi_ok &&
+          ((msg->data[1] & 0x30U) == (rx_data[1] & 0x30U)) &&
           (msg->data[2] == rx_data[2]) &&
           (msg->data[3] == rx_data[3]) &&
           (msg->data[4] == rx_data[4]) &&
@@ -573,7 +623,7 @@ static bool subaru_fwd_hook(int bus_num, int addr) {
     if ((unsigned int)bus_num == SUBARU_CAM_BUS) {
       block_msg = (uaddr == MSG_SUBARU_ES_Brake) || (uaddr == MSG_SUBARU_ES_Distance) || (uaddr == MSG_SUBARU_ES_Status);
     } else if ((unsigned int)bus_num == SUBARU_MAIN_BUS) {
-      block_msg = (uaddr == MSG_SUBARU_Brake_Status) || (uaddr == MSG_SUBARU_Throttle);
+      block_msg = (uaddr == MSG_SUBARU_Brake_Pressure_L_R) || (uaddr == MSG_SUBARU_Brake_Status) || (uaddr == MSG_SUBARU_Throttle);
     }
   }
   return block_msg;

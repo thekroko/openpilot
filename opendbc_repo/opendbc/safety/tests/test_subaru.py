@@ -8,7 +8,8 @@ from opendbc.car.structs import CarParams
 import opendbc.safety.tests.common as common
 from functools import partial
 class SubaruMsg(enum.IntEnum):
-  Brake_Status      = 0x13c
+  Brake_Pressure_L_R = 0x138
+  Brake_Status       = 0x13c
   CruiseControl     = 0x240
   Throttle          = 0x40
   Brake_Pedal       = 0x139
@@ -232,6 +233,7 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
   TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [
     [SubaruMsg.ES_Brake, SUBARU_MAIN_BUS],
     [SubaruMsg.ES_Status, SUBARU_MAIN_BUS],
+    [SubaruMsg.Brake_Pressure_L_R, SUBARU_CAM_BUS],
     [SubaruMsg.Brake_Status, SUBARU_CAM_BUS],
     [SubaruMsg.Throttle, SUBARU_CAM_BUS],
   ]
@@ -239,13 +241,13 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
                       SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
                       SubaruMsg.ES_Infotainment),
-    SUBARU_CAM_BUS: (SubaruMsg.Brake_Status, SubaruMsg.Throttle),
+    SUBARU_CAM_BUS: (SubaruMsg.Brake_Pressure_L_R, SubaruMsg.Brake_Status, SubaruMsg.Throttle),
   }
   FWD_BLACKLISTED_ADDRS = {
     SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Brake, SubaruMsg.ES_Distance,
                      SubaruMsg.ES_Status, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
                      SubaruMsg.ES_Infotainment],
-    SUBARU_MAIN_BUS: [SubaruMsg.Brake_Status, SubaruMsg.Throttle],
+    SUBARU_MAIN_BUS: [SubaruMsg.Brake_Pressure_L_R, SubaruMsg.Brake_Status, SubaruMsg.Throttle],
   }
 
   MIN_GAS = 808
@@ -375,21 +377,29 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
         "Throttle_Cruise": cruise, "Throttle_Combo": combo, "Signal3": 5, "Off_Accel": 1,
       })
 
+    def make_bp(bus, b1=20, b2=20):
+      return self.packer.make_can_msg_safety("Brake_Pressure_L_R", bus, {
+        "Signal1": 0, "Steering_Angle": -12.3, "Signal2": 0xFFFE, "Brake_1": b1, "Brake_2": b2,
+      })
+
     # Verify 32-bit microsecond timer wraparound works within 250 ms and expires past 250 ms
     self.safety.set_timer(0xFFFFFE00)
     self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, es_brk=1)))
+    self.assertTrue(self._rx(make_bp(SUBARU_MAIN_BUS, b1=30, b2=30)))
     self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS, pedal=0, cruise=10, combo=10)))
 
     # 768 us later across uint32 wraparound -> fresh and allowed
     self.safety.set_timer(0x00000100)
     self.safety.set_controls_allowed(False)
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+    self.assertTrue(self._tx(make_bp(SUBARU_CAM_BUS, b1=5, b2=5)))
     self.assertTrue(self._tx(make_thr(SUBARU_CAM_BUS, pedal=0, cruise=42, combo=42)))
 
-    # >250 ms later -> expired and blocked (no stale Brake_Status or Throttle replay)
+    # >250 ms later -> expired and blocked (no stale Brake_Status, Brake_Pressure_L_R, or Throttle replay)
     self.safety.set_timer(260000)
     self.safety.set_controls_allowed(True)
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=0)))
+    self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS, b1=5, b2=5)))
     self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS, pedal=0, cruise=42, combo=42)))
 
   def test_brake_status_es_brake_mirror_safety(self):
@@ -405,15 +415,17 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     # Receive live Bus 0 Brake_Status with ES_Brake=1
     self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, ES_Brake=1)))
 
-    # Mirroring to Bus 2 with ES_Brake=0 or ES_Brake=1 allowed regardless of controls_allowed
+    # Mirroring to Bus 2 with ES_Brake=0/1 and VDC active brake bits (Signal1 bits 2..3 = 0x0 or 0xC) allowed
     for allowed in (False, True):
       self.safety.set_controls_allowed(allowed)
       self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=0)))
       self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=1)))
+      self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=0, Signal1=(0x123456789 & ~0xC))))
+      self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, ES_Brake=1, Signal1=(0x123456789 | 0xC))))
 
-    # Modifying driver Brake pedal bit or any other field must be blocked
+    # Modifying driver Brake pedal bit, partial Signal1 bits 2..3 (0x4), or any other field must be blocked
     self.safety.set_controls_allowed(True)
-    for field, bad_val in [("Brake", 1), ("Signal1", 0x12345678A), ("Signal2", 3), ("Signal3", 1)]:
+    for field, bad_val in [("Brake", 1), ("Signal1", 0x12345678A), ("Signal1", (0x123456789 & ~0xC) | 0x4), ("Signal2", 3), ("Signal3", 1)]:
       with self.subTest(field=field, bad_val=bad_val):
         self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, **{field: bad_val})))
 
@@ -422,6 +434,38 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x123456789, ES_Brake=0)))
     self.assertTrue(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x222222222, ES_Brake=1)))
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, Signal1=0x333333333, ES_Brake=0)))
+
+  def test_brake_pressure_camera_echo_safety(self):
+    def make_bp(bus, **overrides):
+      vals = {"Signal1": 0, "Steering_Angle": 15.6, "Signal2": 0x0005, "Brake_1": 35, "Brake_2": 34}
+      vals.update(overrides)
+      return self.packer.make_can_msg_safety("Brake_Pressure_L_R", bus, vals)
+
+    # Blocked before any Bus 0 Brake_Pressure_L_R RX
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS)))
+
+    # Receive live Bus 0 Brake_Pressure_L_R
+    self.assertTrue(self._rx(make_bp(SUBARU_MAIN_BUS, Brake_1=35, Brake_2=34)))
+
+    # Editing only Brake_1/Brake_2 within 0..80 bar or passing Bus 0 verbatim allowed regardless of controls_allowed
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=0, Brake_2=0)))
+      self.assertTrue(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=25, Brake_2=25)))
+      self.assertTrue(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=80, Brake_2=80)))
+
+    # Synthetic pressure >80 bar blocked, while verbatim Bus 0 >80 bar (e.g. driver panic brake) is allowed
+    self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=81, Brake_2=80)))
+    self.assertTrue(self._rx(make_bp(SUBARU_MAIN_BUS, Brake_1=120, Brake_2=120)))
+    self.assertTrue(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=120, Brake_2=120)))
+    self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS, Brake_1=119, Brake_2=120)))
+
+    # Tampering with Steering_Angle, Signal1, or Signal2 must be blocked
+    self.safety.set_controls_allowed(True)
+    for field, bad_val in [("Steering_Angle", 15.7), ("Signal1", 1), ("Signal2", 0x0006)]:
+      with self.subTest(field=field, bad_val=bad_val):
+        self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS, **{field: bad_val})))
 
   def test_throttle_camera_echo_safety(self):
     def make_thr(bus, **overrides):
@@ -494,22 +538,28 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
         "Signal1": 0x123456789, "ES_Brake": es_brk, "Signal2": 4, "Brake": 0, "Signal3": 0,
       })
 
+    def make_bp(bus, b1=0, b2=0):
+      return self.packer.make_can_msg_safety("Brake_Pressure_L_R", bus, {
+        "Signal1": 0, "Steering_Angle": 0.0, "Signal2": 0, "Brake_1": b1, "Brake_2": b2,
+      })
+
     def make_thr(bus):
       return self.packer.make_can_msg_safety("Throttle", bus, {
         "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0, "Throttle_Pedal": 0,
         "Throttle_Cruise": 10, "Throttle_Combo": 10, "Signal3": 5, "Off_Accel": 1,
       })
 
-    # Prime Bus 0 Brake_Status & Throttle and engage cruise (controls_allowed=True)
+    # Prime Bus 0 Brake_Status, Brake_Pressure_L_R & Throttle and engage cruise (controls_allowed=True)
     self.assertTrue(self._rx(self._pcm_status_msg(True)))
     self.assertTrue(self._rx(make_bs(SUBARU_MAIN_BUS, es_brk=0)))
+    self.assertTrue(self._rx(make_bp(SUBARU_MAIN_BUS, b1=10, b2=10)))
     self.assertTrue(self._rx(make_thr(SUBARU_MAIN_BUS)))
     self.safety.set_controls_allowed(True)
 
     # Normal operation: Panda blocks all 3 ES longitudinal msgs (Bus 2->0) and Bus 0->2 echoes; openpilot TX allowed
     for addr in (SubaruMsg.ES_Brake, SubaruMsg.ES_Distance, SubaruMsg.ES_Status):
       self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, addr))
-    for addr in (SubaruMsg.Brake_Status, SubaruMsg.Throttle):
+    for addr in (SubaruMsg.Brake_Pressure_L_R, SubaruMsg.Brake_Status, SubaruMsg.Throttle):
       self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, addr))
     self.assertTrue(self._tx(self._send_brake_msg(200)))
     self.assertTrue(self._tx(self._send_gas_msg(2200)))
@@ -523,16 +573,17 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
     self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.ES_Brake))
     self.assertTrue(self._tx(self._send_brake_msg(200)))
 
-    # Trigger 1: Live AEB_Status=8 with Brake_Pressure=1500 (>= op 200) -> atomic hardware handoff of all 5 messages
+    # Trigger 1: Live AEB_Status=8 with Brake_Pressure=1500 (>= op 200) -> atomic hardware handoff of all 6 messages
     self.assertTrue(self._rx(make_es_brake(SUBARU_CAM_BUS, bp=1500, aeb=8, cba=1, cbl=1, ca=0)))
     for addr in (SubaruMsg.ES_Brake, SubaruMsg.ES_Distance, SubaruMsg.ES_Status):
       self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, addr))
-    for addr in (SubaruMsg.Brake_Status, SubaruMsg.Throttle):
+    for addr in (SubaruMsg.Brake_Pressure_L_R, SubaruMsg.Brake_Status, SubaruMsg.Throttle):
       self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, addr))
-    # Openpilot TX to all 5 messages blocked while hardware AEB forwarding is active
+    # Openpilot TX to all 6 messages blocked while hardware AEB forwarding is active
     self.assertFalse(self._tx(self._send_brake_msg(200)))
     self.assertFalse(self._tx(self._send_gas_msg(1818)))
     self.assertFalse(self._tx(self._send_status_msg(0)))
+    self.assertFalse(self._tx(make_bp(SUBARU_CAM_BUS, b1=10, b2=10)))
     self.assertFalse(self._tx(make_bs(SUBARU_CAM_BUS, es_brk=1)))
     self.assertFalse(self._tx(make_thr(SUBARU_CAM_BUS)))
 
