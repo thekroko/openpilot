@@ -230,7 +230,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
       parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50), ("Brake_Pressure_L_R", 50)], CanBus.camera)
       parser.update([(0, cam_msgs)])
       self.assertEqual(parser.vl["Brake_Status"]["ES_Brake"], es_active)
-      self.assertEqual(parser.vl["Brake_Status"]["Signal1"] & ~0xC, 0x123456789 & ~0xC)
+      self.assertEqual(int(parser.vl["Brake_Status"]["Signal1"]) & ~0xC, 0x123456789 & ~0xC)
       bs_raw = [dat for addr, dat, _ in cam_msgs if addr == 0x13c][0]
       self.assertEqual(bs_raw[1] & 0xC0, exp_b1_hi)
       self.assertEqual(parser.vl["Brake_Status"]["Brake"], 0)
