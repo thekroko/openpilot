@@ -104,6 +104,8 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
   """Compute empirically calibrated Subaru Ascent (throttle, rpm, brake, cruise_hold) with grade feedforward."""
   thr_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_THROTTLE_CRUISE_V))
   rpm_cruise = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_RPM_CRUISE_V))
+  rpm_floor = float(np.interp(v_ego, CarControllerParams.ASCENT_V_BP, CarControllerParams.ASCENT_RPM_COAST_FLOOR_V))
+  thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
   thr_max = int(round(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_MAX_BP, CarControllerParams.ASCENT_THROTTLE_MAX_V)))
   cruise_hold = False
 
@@ -127,17 +129,22 @@ def compute_ascent_longitudinal(v_ego: float, accel: float, long_state, standsti
       grade_eff = accel_grade
     accel_eff = accel + grade_eff
     if accel_eff >= 0.0:
-      thr_gain = float(np.interp(v_ego, CarControllerParams.ASCENT_THROTTLE_GAIN_BP, CarControllerParams.ASCENT_THROTTLE_GAIN_V))
       apply_throttle = int(round(thr_cruise + accel_eff * thr_gain))
       apply_rpm = int(round(rpm_cruise + accel_eff * CarControllerParams.ASCENT_RPM_GAIN))
       apply_brake = CarControllerParams.BRAKE_MIN
     else:
+      # Continuous slope across accel_eff=0 prevents highway RPM/turbo oscillation; floor RPM at CVT overdrive floor
+      # (matching Stock EyeSight) and taper throttle cleanly through 0% fuel (1818) to engine-brake (808) as brakes enter.
       eb_accel = float(np.interp(v_ego, CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_BP,
                                  CarControllerParams.ASCENT_ENGINE_BRAKE_ACCEL_V))
-      apply_throttle = int(round(np.interp(accel_eff, [eb_accel, 0.0],
-                                           [CarControllerParams.THROTTLE_ENGINE_BRAKE, thr_cruise])))
-      apply_rpm = int(round(np.interp(accel_eff, [eb_accel, 0.0],
-                                      [CarControllerParams.RPM_INACTIVE, rpm_cruise])))
+      mid_accel = 0.5 * eb_accel
+      thr_mid = max(float(CarControllerParams.THROTTLE_INACTIVE), thr_cruise + mid_accel * thr_gain)
+      apply_throttle = int(round(np.interp(
+        accel_eff,
+        [eb_accel - 0.15, eb_accel, mid_accel, 0.0],
+        [CarControllerParams.THROTTLE_ENGINE_BRAKE, CarControllerParams.THROTTLE_INACTIVE, thr_mid, thr_cruise],
+      )))
+      apply_rpm = int(round(max(rpm_floor, rpm_cruise + accel_eff * CarControllerParams.ASCENT_RPM_GAIN)))
       apply_brake = int(round(np.interp(accel_eff, [CarControllerParams.ASCENT_BRAKE_MAX_ACCEL, *CarControllerParams.ASCENT_BRAKE_BP, eb_accel],
                                         [CarControllerParams.ASCENT_BRAKE_MAX, *CarControllerParams.ASCENT_BRAKE_V, CarControllerParams.BRAKE_MIN])))
 
