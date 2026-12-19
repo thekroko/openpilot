@@ -41,7 +41,12 @@ def _make_cs(v_ego=12.0, standstill=False, es_thr=2600, es_rpm=1550, es_bp=0, es
     ),
     cruise_set_speed_cluster=30,
     es_distance_seen=True,
+    brake_pressure_seen=True,
     brake_status_seen=True,
+    brake_pressure_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Steering_Angle": 0.0, "Signal2": 0,
+      "Brake_1": 20, "Brake_2": 20,
+    },
     brake_status_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0x123456789,
       "ES_Brake": bs_es_brk, "Signal2": 4, "Brake": 0, "Signal3": 0,

@@ -34,11 +34,16 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55, brake_pressed=Fa
     out=out,
     cruise_set_speed_cluster=set_speed_cluster,
     es_distance_seen=True,
+    brake_pressure_seen=True,
     brake_status_seen=True,
     throttle_seen=True,
     throttle_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 3, "Engine_RPM": 1800, "Neutral": 0,
       "Throttle_Pedal": 0, "Throttle_Cruise": 10, "Throttle_Combo": 10, "Signal3": 5, "Off_Accel": 1,
+    },
+    brake_pressure_msg={
+      "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Steering_Angle": -12.3, "Signal2": 0xFFFE,
+      "Brake_1": 35, "Brake_2": 34,
     },
     brake_status_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0x123456789,
@@ -210,18 +215,44 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
   def test_brake_status_mirrors_eyesight_brake_active_to_cam_bus(self):
     cp, cp_sp = _make_ascent_cp(alpha_long=True)
     ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
-    for es_active in (0, 1):
+    for es_active, es_bp, exp_bar, exp_b1_hi in (
+      (0, 0, 0, 0x00),
+      (1, 20, 0, 0x00),
+      (1, 300, 18, 0xC0),
+    ):
       cs = _make_cs(v_ego=20.0)
       cs.es_brake_msg["Cruise_Brake_Active"] = es_active
+      cs.es_brake_msg["Brake_Pressure"] = es_bp
       cs.brake_status_msg["ES_Brake"] = 1 - es_active  # opposite of EyeSight
       ctrl.frame = 0
       _, can_sends = ctrl.update(_make_cc(long_active=True, accel=-1.0), SimpleNamespace(), cs, 0)
       cam_msgs = [(addr, dat, bus) for addr, dat, bus in can_sends if bus == CanBus.camera]
-      parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50)], CanBus.camera)
+      parser = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50), ("Brake_Pressure_L_R", 50)], CanBus.camera)
       parser.update([(0, cam_msgs)])
       self.assertEqual(parser.vl["Brake_Status"]["ES_Brake"], es_active)
-      self.assertEqual(parser.vl["Brake_Status"]["Signal1"], 0x123456789)
+      self.assertEqual(parser.vl["Brake_Status"]["Signal1"] & ~0xC, 0x123456789 & ~0xC)
+      bs_raw = [dat for addr, dat, _ in cam_msgs if addr == 0x13c][0]
+      self.assertEqual(bs_raw[1] & 0xC0, exp_b1_hi)
       self.assertEqual(parser.vl["Brake_Status"]["Brake"], 0)
+      self.assertEqual(parser.vl["Brake_Pressure_L_R"]["Brake_1"], exp_bar)
+      self.assertEqual(parser.vl["Brake_Pressure_L_R"]["Brake_2"], exp_bar)
+      self.assertAlmostEqual(parser.vl["Brake_Pressure_L_R"]["Steering_Angle"], -12.3, places=3)
+      self.assertEqual(parser.vl["Brake_Pressure_L_R"]["Signal2"], 0xFFFE)
+
+    # Driver brake pedal pressed -> forward genuine Bus 0 Brake_Pressure_L_R and Brake_Status byte 1 verbatim
+    cs_drv = _make_cs(v_ego=20.0, brake_pressed=True)
+    cs_drv.es_brake_msg["Cruise_Brake_Active"] = 0
+    cs_drv.es_brake_msg["Brake_Pressure"] = 0
+    cs_drv.brake_status_msg["Signal1"] = 0x123456789 | 0xC
+    ctrl.frame = 0
+    _, sends_drv = ctrl.update(_make_cc(long_active=True, accel=-1.0), SimpleNamespace(), cs_drv, 0)
+    cam_drv = [(addr, dat, bus) for addr, dat, bus in sends_drv if bus == CanBus.camera]
+    p_drv = CANParser(DBC[CAR.SUBARU_ASCENT][Bus.pt], [("Brake_Status", 50), ("Brake_Pressure_L_R", 50)], CanBus.camera)
+    p_drv.update([(0, cam_drv)])
+    self.assertEqual(p_drv.vl["Brake_Pressure_L_R"]["Brake_1"], 35)
+    self.assertEqual(p_drv.vl["Brake_Pressure_L_R"]["Brake_2"], 34)
+    bs_drv_raw = [dat for addr, dat, _ in cam_drv if addr == 0x13c][0]
+    self.assertEqual(bs_drv_raw[1] & 0xC0, 0xC0)
 
     # Stopping before standstill: immediate hydraulic brake with zero coasting deadzone
     vl_stopping = self._step_long(
@@ -634,6 +665,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
     self.assertFalse(cs.es_status_seen)
+    self.assertFalse(cs.brake_pressure_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
 
@@ -641,18 +673,20 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     a_d, d_d, _ = packer.make_can_msg("ES_Distance", CanBus.camera, {"COUNTER": 1})
     a_b, d_b, _ = packer.make_can_msg("ES_Brake", CanBus.camera, {"COUNTER": 1})
     a_es, d_es, _ = packer.make_can_msg("ES_Status", CanBus.camera, {"COUNTER": 1})
+    a_p, d_p, _ = packer.make_can_msg("Brake_Pressure_L_R", CanBus.main, {"COUNTER": 1})
     a_s, d_s, _ = packer.make_can_msg("Brake_Status", CanBus.main, {"COUNTER": 1})
     a_t, d_t, _ = packer.make_can_msg("Throttle", CanBus.main, {"COUNTER": 1})
     parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera), (a_es, d_es, CanBus.camera)])])
-    parsers[Bus.pt].update([(0, [(a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main)])])
+    parsers[Bus.pt].update([(0, [(a_p, d_p, CanBus.main), (a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main)])])
     cs.update(parsers)
     self.assertTrue(cs.es_distance_seen)
     self.assertTrue(cs.es_brake_seen)
     self.assertTrue(cs.es_status_seen)
+    self.assertTrue(cs.brake_pressure_seen)
     self.assertTrue(cs.brake_status_seen)
     self.assertTrue(cs.throttle_seen)
 
-    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all five expire to False
+    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all six expire to False
     for _ in range(RX_STALE_FRAMES + 1):
       parsers[Bus.cam].update([(0, [])])
       parsers[Bus.pt].update([(0, [])])
@@ -660,6 +694,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.es_distance_seen)
     self.assertFalse(cs.es_brake_seen)
     self.assertFalse(cs.es_status_seen)
+    self.assertFalse(cs.brake_pressure_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
 

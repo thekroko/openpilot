@@ -10,9 +10,10 @@ from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarContr
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
-from opendbc.sunnypilot.car.subaru.hybrid_long import (ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V,
-                                                       GAS_TAP_MAX_FRAMES, GAS_TAP_PEDAL, LiveLongMode,
-                                                       SubaruHybridLongController, compute_ascent_longitudinal,
+from opendbc.sunnypilot.car.subaru.hybrid_long import (ASCENT_BRAKE_PRESSURE_ECHO_BP, ASCENT_BRAKE_PRESSURE_ECHO_V,
+                                                       ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V,
+                                                       ASCENT_VDC_BRAKE_ACTIVE_BP, GAS_TAP_MAX_FRAMES, GAS_TAP_PEDAL,
+                                                       LiveLongMode, SubaruHybridLongController, compute_ascent_longitudinal,
                                                        parse_live_long_mode, read_live_long_mode_pref)
 from opendbc.sunnypilot.car.subaru.icbm import IntelligentCruiseButtonManagementInterface
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
@@ -250,10 +251,22 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       if self.CP.openpilotLongitudinalControl:
         if effective_alpha:
           if not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
-            if self.frame % 2 == 0 and CS.brake_status_seen:
-              # During live AEB Panda's subaru_fwd_hook forwards genuine Bus 0 VDC feedback; otherwise mirror EyeSight's request
-              es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
-              can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam))
+            if self.frame % 2 == 0:
+              spoof_vdc_to_cam = CC.longActive and not stock_aeb_active and not bool(CS.out.brakePressed) and es_brake_fresh
+              es_bp_cam = int(CS.es_brake_msg.get("Brake_Pressure", 0)) if bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0)) else 0
+              if CS.brake_status_seen:
+                # During live AEB Panda's subaru_fwd_hook forwards genuine Bus 0 VDC feedback; otherwise mirror EyeSight's request
+                es_brake_to_cam = bool(CS.brake_status_msg.get("ES_Brake", 0)) if stock_aeb_active else bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
+                vdc_brake_active = (es_bp_cam >= ASCENT_VDC_BRAKE_ACTIVE_BP) if spoof_vdc_to_cam else None
+                can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg, es_brake_to_cam,
+                                                               vdc_brake_active=vdc_brake_active))
+              if bool(getattr(CS, "brake_pressure_seen", False)):
+                if spoof_vdc_to_cam:
+                  bp_bar = int(round(np.interp(es_bp_cam, ASCENT_BRAKE_PRESSURE_ECHO_BP, ASCENT_BRAKE_PRESSURE_ECHO_V)))
+                  can_sends.append(subarucan.create_brake_pressure_echo(self.packer, self.frame // 2, CS.brake_pressure_msg,
+                                                                        brake_1=bp_bar, brake_2=bp_bar))
+                else:
+                  can_sends.append(subarucan.create_brake_pressure_echo(self.packer, self.frame // 2, CS.brake_pressure_msg))
 
             if bool(getattr(CS, "throttle_seen", False)):
               cam_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
@@ -286,9 +299,12 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
           self._gas_tap_frames = 0
           self.brake_last = 0
           self.throttle_last = CarControllerParams.THROTTLE_INACTIVE
-          if self.frame % 2 == 0 and CS.brake_status_seen:
-            can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg,
-                                                           bool(CS.brake_status_msg.get("ES_Brake", 0))))
+          if self.frame % 2 == 0:
+            if CS.brake_status_seen:
+              can_sends.append(subarucan.create_brake_status(self.packer, self.frame // 2, CS.brake_status_msg,
+                                                             bool(CS.brake_status_msg.get("ES_Brake", 0))))
+            if bool(getattr(CS, "brake_pressure_seen", False)):
+              can_sends.append(subarucan.create_brake_pressure_echo(self.packer, self.frame // 2, CS.brake_pressure_msg))
           if bool(getattr(CS, "throttle_seen", False)):
             can_sends.append(subarucan.create_throttle_echo(self.packer, self.frame, CS.throttle_msg,
                                                             int(CS.throttle_msg.get("Throttle_Cruise", 0)), 0))

@@ -252,7 +252,7 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
   return packer.make_can_msg("ES_Brake", CanBus.main, values)
 
 
-def create_brake_status(packer, frame, brake_status_msg, es_brake):
+def create_brake_status(packer, frame, brake_status_msg, es_brake, vdc_brake_active=None):
   values = {s: brake_status_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -264,8 +264,30 @@ def create_brake_status(packer, frame, brake_status_msg, es_brake):
 
   values["COUNTER"] = frame % 0x10
   values["ES_Brake"] = int(bool(es_brake))
+  if vdc_brake_active is not None:
+    # Byte 1 bits 6..7 (0xC0) correspond to bits 2..3 (0x0C) of Signal1 (start bit 12)
+    values["Signal1"] = (int(values["Signal1"]) & ~0x0C) | (0x0C if vdc_brake_active else 0x00)
 
   return packer.make_can_msg("Brake_Status", CanBus.camera, values)
+
+
+def create_brake_pressure_echo(packer, frame, brake_pressure_msg, brake_1=None, brake_2=None):
+  values = {s: brake_pressure_msg[s] for s in [
+    "CHECKSUM",
+    "Signal1",
+    "Steering_Angle",
+    "Signal2",
+    "Brake_1",
+    "Brake_2",
+  ]}
+
+  values["COUNTER"] = frame % 0x10
+  if brake_1 is not None:
+    values["Brake_1"] = int(brake_1)
+  if brake_2 is not None:
+    values["Brake_2"] = int(brake_2)
+
+  return packer.make_can_msg("Brake_Pressure_L_R", CanBus.camera, values)
 
 
 def create_throttle_echo(packer, frame, throttle_msg, throttle_cruise, gas_tap_pedal = 0):
