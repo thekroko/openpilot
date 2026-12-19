@@ -165,10 +165,12 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["Cruise_Brake_Active"], 0)
 
   def test_highway_cruise_and_uphill_climb(self):
-    # Flat 70 mph cruise: feedforward must be well above stock 1818 idle
+    # Flat 70 mph cruise: matches Stock EyeSight highway baseline (~3166 throttle, ~2006 RPM)
     vl_flat = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=31.3))
-    self.assertGreater(vl_flat["ES_Distance"]["Cruise_Throttle"], 3200)
-    self.assertGreater(vl_flat["ES_Status"]["Cruise_RPM"], 2100)
+    self.assertGreater(vl_flat["ES_Distance"]["Cruise_Throttle"], 3000)
+    self.assertLess(vl_flat["ES_Distance"]["Cruise_Throttle"], 3300)
+    self.assertGreater(vl_flat["ES_Status"]["Cruise_RPM"], 1850)
+    self.assertLess(vl_flat["ES_Status"]["Cruise_RPM"], 2150)
     self.assertEqual(vl_flat["ES_Brake"]["Brake_Pressure"], 0)
 
     # Steep highway uphill at 70 mph: exceeds legacy 3400 cap, stays under Panda's 5000 limit
@@ -181,6 +183,34 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     # Low-speed launch stays inside Panda's 3600 low-speed cap
     vl_low = self._step_long(_make_cc(long_active=True, accel=2.0), _make_cs(v_ego=5.0))
     self.assertLessEqual(vl_low["ES_Distance"]["Cruise_Throttle"], 3550)
+
+  def test_highway_continuity_and_cvt_overdrive_floor(self):
+    # Across 65-75 mph (29.0-33.5 m/s), small negative trims around accel=0 must have smooth symmetric slope
+    # (no cliff into 600 RPM / 808 throttle) and hold the CVT overdrive floor during coasting/decel.
+    for v_ego in (29.1, 31.3, 33.5):
+      vl_pos = self._step_long(_make_cc(long_active=True, accel=0.05), _make_cs(v_ego=v_ego))
+      vl_zero = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=v_ego))
+      vl_neg = self._step_long(_make_cc(long_active=True, accel=-0.05), _make_cs(v_ego=v_ego))
+
+      d_thr_pos = vl_pos["ES_Distance"]["Cruise_Throttle"] - vl_zero["ES_Distance"]["Cruise_Throttle"]
+      d_thr_neg = vl_zero["ES_Distance"]["Cruise_Throttle"] - vl_neg["ES_Distance"]["Cruise_Throttle"]
+      d_rpm_pos = vl_pos["ES_Status"]["Cruise_RPM"] - vl_zero["ES_Status"]["Cruise_RPM"]
+      d_rpm_neg = vl_zero["ES_Status"]["Cruise_RPM"] - vl_neg["ES_Status"]["Cruise_RPM"]
+      self.assertLessEqual(abs(d_thr_pos - d_thr_neg), 5)
+      self.assertLessEqual(abs(d_rpm_pos - d_rpm_neg), 5)
+      self.assertEqual(vl_neg["ES_Brake"]["Brake_Pressure"], 0)
+
+      # Mild highway trim (-0.25 m/s^2) stays on smooth throttle reduction with no brake chatter or RPM plunge
+      vl_trim = self._step_long(_make_cc(long_active=True, accel=-0.25), _make_cs(v_ego=v_ego))
+      self.assertGreater(vl_trim["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+      self.assertGreaterEqual(vl_trim["ES_Status"]["Cruise_RPM"], 1500)
+      self.assertEqual(vl_trim["ES_Brake"]["Brake_Pressure"], 0)
+
+      # Deeper highway braking (-0.70 m/s^2) cuts throttle to 808, engages hydraulic brake, and holds CVT overdrive floor
+      vl_dec = self._step_long(_make_cc(long_active=True, accel=-0.70), _make_cs(v_ego=v_ego))
+      self.assertEqual(vl_dec["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_ENGINE_BRAKE)
+      self.assertGreater(vl_dec["ES_Brake"]["Brake_Pressure"], 0)
+      self.assertGreaterEqual(vl_dec["ES_Status"]["Cruise_RPM"], 1500)
 
   def test_engine_brake_to_hydraulic_brake_and_standstill_hold(self):
     # Highway light coasting: engine braking only (no hydraulic brake yet)

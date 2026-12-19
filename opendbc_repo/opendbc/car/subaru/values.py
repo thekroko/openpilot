@@ -52,10 +52,12 @@ class CarControllerParams:
   BRAKE_LOOKUP_V = [BRAKE_MAX, BRAKE_MIN]
 
   # Subaru Ascent (Global Gen 1) empirically-calibrated speed-compensated longitudinal maps
-  # Refined from live 2020 Ascent EyeSight (00000013) + Alpha Long drive logs (0..78 mph)
-  ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 32.5]
-  ASCENT_THROTTLE_CRUISE_V = [1818, 1980, 2380, 2600, 2860, 3065, 3550]
-  ASCENT_RPM_CRUISE_V = [700, 1050, 1180, 1260, 1380, 1785, 2450]
+  # Refined from live 2020 Ascent EyeSight (00000013 + 00000022) + Alpha Long drive logs (0..78 mph)
+  ASCENT_V_BP = [0.0, 5.0, 12.5, 16.5, 20.0, 25.5, 30.5, 35.0]
+  ASCENT_THROTTLE_CRUISE_V = [1818, 1980, 2380, 2600, 2860, 2980, 3130, 3330]
+  ASCENT_RPM_CRUISE_V = [700, 1050, 1180, 1260, 1380, 1720, 1960, 2220]
+  # Speed-dependent CVT overdrive/coasting RPM floor (matches Stock EyeSight Cruise_RPM floor during coast/decel)
+  ASCENT_RPM_COAST_FLOOR_V = [600, 950, 1050, 1120, 1220, 1420, 1600, 1750]
 
   ASCENT_THROTTLE_GAIN_BP = [0.0, 15.0, 25.0, 35.0]
   ASCENT_THROTTLE_GAIN_V = [650.0, 900.0, 1250.0, 1500.0]
@@ -71,8 +73,8 @@ class CarControllerParams:
   ASCENT_BRAKE_MAX_ACCEL = -4.2
   ASCENT_BRAKE_BP = [-3.5, -1.5]
   ASCENT_BRAKE_V = [680, 310]
-  ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0]
-  ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25]
+  ASCENT_ENGINE_BRAKE_ACCEL_BP = [5.0, 15.0, 25.0, 32.5]
+  ASCENT_ENGINE_BRAKE_ACCEL_V = [-0.05, -0.25, -0.35, -0.45]
   ASCENT_STANDSTILL_MIN_BRAKE = 260
 
 
