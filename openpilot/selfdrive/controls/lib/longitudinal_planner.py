@@ -24,6 +24,27 @@ A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
+# Highway passive-drift floor: prevents E2E's mild highway hill/cruise drift (~-0.10..+0.05 m/s^2) from stalling
+# cruise below set speed, while keeping 100% stock E2E braking at <= -0.20 m/s^2 and all <53 mph driving.
+HWY_E2E_V_MIN_BP = [23.5, 25.5]    # ~52.6 -> 57.0 mph smooth fade-in
+HWY_E2E_DECEL_BP = [-0.20, -0.10]  # m/s^2: full stock E2E <= -0.20, full passive-drift lift >= -0.10
+HWY_E2E_RECOVERY_MAX = 0.35        # m/s^2 (~0.78 mph/s): calm highway cruise recovery cap
+
+
+def apply_highway_e2e_cruise_floor(v_ego: float, a_cruise: float, raw_a_e2e: float, a_e2e: float,
+                                   should_stop_e2e: bool, curve_offset: float) -> float:
+  if should_stop_e2e or curve_offset < 0.0 or a_cruise <= a_e2e:
+    return a_e2e
+  v_weight = float(np.interp(v_ego, HWY_E2E_V_MIN_BP, [0.0, 1.0]))
+  e2e_weight = float(np.interp(min(raw_a_e2e, a_e2e), HWY_E2E_DECEL_BP, [0.0, 1.0]))
+  weight = v_weight * e2e_weight
+  if weight <= 0.0:
+    return a_e2e
+  floor_target = min(a_cruise, HWY_E2E_RECOVERY_MAX)
+  if floor_target <= a_e2e:
+    return a_e2e
+  return a_e2e + weight * (floor_target - a_e2e)
+
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
   target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
@@ -114,13 +135,16 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                               action_t=action_t)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    raw_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    output_a_target_e2e = self.accel_boost.update(sm, raw_a_target_e2e, curve_offset)
+    if self.CP.openpilotLongitudinalControl:
+      output_a_target_e2e = apply_highway_e2e_cruise_floor(v_ego, self.a_cruise, raw_a_target_e2e,
+                                                           output_a_target_e2e, output_should_stop_e2e, curve_offset)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
