@@ -54,6 +54,9 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
 
   if long_enabled:
     values["Cruise_Throttle"] = cruise_throttle
+    # Upper 3 bits of the 16-bit throttle word (always 1 in stock); pin to 1 so an ignored EyeSight
+    # camera wrapping past 8191 cannot carry into 2 and command a full-throttle surge.
+    values["Signal2"] = 1
 
     # Do not disable openpilot on Eyesight Soft Disable, if openpilot is controlling long
     values["Cruise_Soft_Disable"] = 0
@@ -65,6 +68,7 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
   if pcm_cancel_cmd:
     values["Cruise_Cancel"] = 1
     values["Cruise_Throttle"] = 1818 # inactive throttle
+    values["Signal2"] = 1
     values["Cruise_Brake_Active"] = 0
     values["Cruise_Set"] = 0
     values["Cruise_Resume"] = 0

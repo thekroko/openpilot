@@ -280,7 +280,11 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
 
   // check es_distance cruise_throttle limits
   if (msg->addr == MSG_SUBARU_ES_Distance) {
-    uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
+    uint32_t throttle_word = GET_BYTES_LE(msg, 2, 2);
+    uint32_t cruise_throttle = throttle_word & 0x1FFFU;
+    // Upper 3 bits (Signal2) are the top of the 16-bit throttle word and always 1 in stock;
+    // reject any other value under openpilot longitudinal so a carry into 2 cannot command full throttle.
+    bool throttle_top_bits_valid = (throttle_word >> 13) == 1U;
     bool cruise_brake_active = GET_BIT(msg, 36U);
     bool cruise_epb = GET_BIT(msg, 38U);
     bool cruise_cancel = GET_BIT(msg, 56U);
@@ -292,7 +296,7 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
 
     bool valid_long = false;
     if (subaru_long_or_hybrid) {
-      bool gas_violation = longitudinal_gas_checks((int)cruise_throttle, SUBARU_LONG_LIMITS);
+      bool gas_violation = longitudinal_gas_checks((int)cruise_throttle, SUBARU_LONG_LIMITS) || !throttle_top_bits_valid;
       bool brake_active_violation = !get_longitudinal_allowed() && cruise_brake_active;
       // Never allow forged Cruise_Set/Cruise_Resume under valid_long; only allow mirroring a fresh Bus 2 driver press
       bool set_res_allowed = (tx_set_res == 0U);

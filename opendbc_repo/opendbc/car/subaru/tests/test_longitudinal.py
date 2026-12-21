@@ -51,7 +51,7 @@ def _make_cs(v_ego=0.0, standstill=False, set_speed_cluster=55, brake_pressed=Fa
     },
     es_distance_msg={
       "CHECKSUM": 0, "COUNTER": 0, "Signal1": 0, "Cruise_Fault": 0,
-      "Cruise_Throttle": 1818, "Signal2": 0, "Car_Follow": 0, "Low_Speed_Follow": 0,
+      "Cruise_Throttle": 1818, "Signal2": 1, "Car_Follow": 0, "Low_Speed_Follow": 0,
       "Cruise_Soft_Disable": 0, "Signal7": 0, "Cruise_Brake_Active": 0, "Distance_Swap": 0,
       "Cruise_EPB": 0, "Signal4": 0, "Close_Distance": 0, "Signal5": 0,
       "Cruise_Cancel": 0, "Cruise_Set": 0, "Cruise_Resume": 0, "Signal6": 0,
@@ -304,16 +304,27 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
 
   def test_cancel_clears_brake_active_and_sets_inactive_throttle(self):
     cs = _make_cs(v_ego=20.0)
+    cs.es_distance_msg["Signal2"] = 2
     cs.es_distance_msg["Cruise_EPB"] = 1
     cs.es_distance_msg["Cruise_Set"] = 1
     cs.es_distance_msg["Cruise_Resume"] = 1
     vl = self._step_long(_make_cc(long_active=True, accel=-1.5, cancel=True), cs)
     self.assertEqual(vl["ES_Distance"]["Cruise_Cancel"], 1)
     self.assertEqual(vl["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
+    self.assertEqual(vl["ES_Distance"]["Signal2"], 1)
     self.assertEqual(vl["ES_Distance"]["Cruise_Brake_Active"], 0)
     self.assertEqual(vl["ES_Distance"]["Cruise_Set"], 0)
     self.assertEqual(vl["ES_Distance"]["Cruise_Resume"], 0)
     self.assertEqual(vl["ES_Distance"]["Cruise_EPB"], 0)
+
+  def test_es_distance_pins_signal2_against_camera_wraparound(self):
+    # Even if an ignored EyeSight camera wraps Signal2 from 1 -> 2 (or 0), openpilot longitudinal pins Signal2 = 1
+    for cam_s2 in (0, 2, 7):
+      for active in (False, True):
+        cs = _make_cs(v_ego=30.0)
+        cs.es_distance_msg["Signal2"] = cam_s2
+        vl = self._step_long(_make_cc(long_active=active, accel=0.0), cs)
+        self.assertEqual(vl["ES_Distance"]["Signal2"], 1)
 
   def test_dashstatus_preserves_cluster_set_speed_on_eyesight_zero(self):
     vl = self._step_long(_make_cc(long_active=True, accel=0.0), _make_cs(v_ego=25.0, set_speed_cluster=65))
