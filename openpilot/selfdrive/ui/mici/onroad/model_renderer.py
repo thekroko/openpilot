@@ -207,6 +207,13 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
         edges.append(f.update(y))
       self._stop_point.bar = self._get_lead_bar(lane, d_stop, 0.0, edges)
 
+  def lead_bar(self, d_rel: float, y_rel: float) -> np.ndarray | None:
+    """Screen polygon behind a lead car at (d_rel, y_rel) meters ahead of the bumper."""
+    if self._lead_bars[0].fade_filter.x > 0.05:
+      return self._lead_bars[0].bar + self._draw_offset()
+    lane = self._path.raw_points
+    return self._get_lead_bar(lane, d_rel + RADAR_TO_CAMERA, y_rel) + self._draw_offset() if len(lane) else None
+
   def _get_lead_bar(self, lane, d_rel, y_rel, edges=(-LEAD_BAR_WIDTH / 2, LEAD_BAR_WIDTH / 2)):
     # bar on the road behind the lead, following the lane
     x = np.array([d_rel, d_rel - min(6.0, 0.25 * d_rel)])

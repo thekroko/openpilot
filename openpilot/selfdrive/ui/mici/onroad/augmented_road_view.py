@@ -23,6 +23,7 @@ from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.gap_line import GapLine
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
 
@@ -196,6 +197,7 @@ class AugmentedRoadView(CameraView):
                                           alignment=TextAlignment.LEFT)
 
     self._fade_texture = gui_app.texture("icons_mici/onroad/onroad_fade.png")
+    self._gap_line = GapLine() if gui_app.sunnypilot_ui() else None
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
@@ -266,6 +268,10 @@ class AugmentedRoadView(CameraView):
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
+    if self._gap_line is not None:
+      gap_area = rl.Rectangle(self._content_rect.x, self._content_rect.y,
+                              self._content_rect.width, max(0.0, self._content_rect.height - 64))
+      self._gap_line.draw(self._model_renderer, self._content_rect, gap_area, alert_to_render is None)
 
     # Fade out bottom of overlays for looks
     rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)

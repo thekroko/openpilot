@@ -2,6 +2,7 @@
 import raylib_nb as rl
 import select
 import sys
+import traceback
 
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -102,15 +103,36 @@ def _read_stdin():
   return lines
 
 
+def make_spinner():
+  """Snowy mountain sunrise loading screen on comma four, with safe fallback to stock Spinner."""
+  if not gui_app.big_ui():
+    try:
+      from openpilot.system.ui.sunnypilot.widgets.sunrise_spinner import SunriseSpinner
+      return SunriseSpinner(snowy=True)
+    except Exception:
+      traceback.print_exc()
+  return Spinner()
+
+
 def main():
   gui_app.init_window("Spinner")
-  spinner = Spinner()
+  spinner = make_spinner()
+  text = None
   for _ in gui_app.render():
     text_list = _read_stdin()
     if text_list:
-      spinner.set_text(text_list[-1])
+      text = text_list[-1]
+      spinner.set_text(text)
 
-    spinner.render(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
+    try:
+      spinner.render(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
+    except Exception:
+      if isinstance(spinner, Spinner):
+        raise
+      traceback.print_exc()
+      spinner = Spinner()
+      if text is not None:
+        spinner.set_text(text)
 
 
 if __name__ == "__main__":

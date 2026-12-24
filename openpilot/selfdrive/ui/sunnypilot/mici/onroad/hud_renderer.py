@@ -5,8 +5,10 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
+from itertools import pairwise
 import raylib_nb as rl
 
+from openpilot.cereal import custom
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -14,6 +16,7 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
+from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, Why
 from openpilot.sunnypilot.system.user_defaults import (
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_LIVE_LONG_MODE_KEY,
@@ -21,17 +24,32 @@ from openpilot.sunnypilot.system.user_defaults import (
   set_subpilot_pref,
 )
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.sunnypilot.widgets.road_scene import color as rgb_color, fill as fill_poly
+
+PlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 
 TORQUE_ICON_SIZE = 20
 TORQUE_RING_RADIUS = 16.0
 TORQUE_RING_THICKNESS = 2.5
 
-SPEED_LIMIT_W = 80
-SPEED_LIMIT_H = 88
-SPEED_LIMIT_TOP_Y = 8
+SPEED_LIMIT_W = 68
+SPEED_LIMIT_H = 76
+SPEED_LIMIT_MARGIN_X = 14
+SPEED_LIMIT_MARGIN_Y = 8
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
 SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
+
+SLOWDOWN_PILL_H = 38
+SLOWDOWN_PILL_PAD_X = 12
+SLOWDOWN_PILL_GAP = 10
+SLOWDOWN_ICON_W = 24
+SLOWDOWN_ICON_GAP = 7
+SLOWDOWN_FONT_SIZE = 20
+SLOWDOWN_AMBER = (255, 176, 46)
+SLOWDOWN_PAPER = (246, 246, 242)
+SLOWDOWN_INK = (16, 16, 18)
 
 ES_GUARD_PILL_W = 40
 ES_GUARD_PILL_H = 24
@@ -70,6 +88,11 @@ class HudRendererSP(HudRenderer):
     self._speed_limit_final: float = 0.0
     self._speed_limit_valid: bool = False
     self._has_speed_limit: bool = False
+
+    self._slowdown = Slowdown()
+    self._slowdown_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
+    self._slowdown_last_why: Why | None = None
+    self._slowdown_last_text: str = ""
 
     self._es_guard_badge_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
     self._es_guard_active: bool = False
@@ -137,13 +160,39 @@ class HudRendererSP(HudRenderer):
     else:
       self._es_guard_active = False
 
-  def _draw_speed_limit(self, rect: rl.Rectangle) -> None:
+    # Update "why did car slow down" note (SCC-V / SCC-M curve slowdown or SLA lower limit)
+    alpha_owning_long = ui_state.has_longitudinal_control and (
+      not self._live_long_switch_active or self._live_long_active_mode == "alpha"
+    )
+    if (alpha_owning_long
+        and ui_state.received_since_started("longitudinalPlanSP")
+        and ui_state.received_since_started("carState")
+        and ui_state.received_since_started("selfdriveState")
+        and ui_state.sm["selfdriveState"].enabled
+        and not ui_state.sm["carState"].gasPressed):
+      plan = ui_state.sm["longitudinalPlanSP"]
+      cs = ui_state.sm["carState"]
+      resolver = plan.speedLimit.resolver
+      assist = plan.speedLimit.assist
+      self._slowdown.update(
+        rl.get_time(),
+        plan.longitudinalPlanSource in (PlanSource.sccVision, PlanSource.sccMap),
+        float(plan.vTarget),
+        float(cs.vEgo),
+        float(cs.vCruise) * CV.KPH_TO_MS,
+        float(resolver.speedLimitFinalLast) if assist.active else None,
+      )
+    else:
+      self._slowdown.clear()
+
+  def _draw_speed_limit(self, rect: rl.Rectangle) -> float:
+    """Draw speed limit sign in bottom-left of camera view; returns right edge x when visible."""
     mode = ui_state.speed_limit_mode
     enabled = bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params))
     visible = enabled and self._has_speed_limit and self._can_draw_top_icons
     alpha = self._speed_limit_alpha_filter.update(1.0 if visible else 0.0)
     if alpha < 1e-2:
-      return
+      return rect.x + SPEED_LIMIT_MARGIN_X
 
     limit_str = str(round(self._speed_limit))
     warning_enabled = mode is not None and mode >= SpeedLimitMode.warning
@@ -158,32 +207,88 @@ class HudRendererSP(HudRenderer):
 
     white = rl.Color(255, 255, 255, int(245 * alpha))
     black = rl.Color(0, 0, 0, int(245 * alpha))
-    shadow = rl.Color(0, 0, 0, int(90 * alpha))
-    cx = rect.x + rect.width / 2
+    shadow = rl.Color(0, 0, 0, int(105 * alpha))
 
     if ui_state.is_metric:
-      radius = 38.0
-      cy = rect.y + SPEED_LIMIT_TOP_Y + radius
+      radius = 34.0
+      cx = rect.x + SPEED_LIMIT_MARGIN_X + radius
+      cy = rect.y + rect.height - SPEED_LIMIT_MARGIN_Y - radius
       rl.draw_circle(int(cx), int(cy + 2), radius, shadow)
       rl.draw_circle(int(cx), int(cy), radius, white)
-      rl.draw_ring(rl.Vector2(cx, cy), radius - 7.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
-      font_size = 28 if len(limit_str) >= 3 else 38
+      rl.draw_ring(rl.Vector2(cx, cy), radius - 6.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
+      font_size = 26 if len(limit_str) >= 3 else 36
       _draw_text_centered(self._font_bold, limit_str, font_size, cx, cy, txt_color)
+      return cx + radius + SLOWDOWN_PILL_GAP
     else:
-      x = cx - SPEED_LIMIT_W / 2
-      y = rect.y + SPEED_LIMIT_TOP_Y
+      x = rect.x + SPEED_LIMIT_MARGIN_X
+      y = rect.y + rect.height - SPEED_LIMIT_H - SPEED_LIMIT_MARGIN_Y
+      cx = x + SPEED_LIMIT_W / 2
       shadow_rect = rl.Rectangle(x, y + 2, SPEED_LIMIT_W, SPEED_LIMIT_H)
       sign_rect = rl.Rectangle(x, y, SPEED_LIMIT_W, SPEED_LIMIT_H)
-      inner_rect = rl.Rectangle(x + 4, y + 4, SPEED_LIMIT_W - 8, SPEED_LIMIT_H - 8)
+      inner_rect = rl.Rectangle(x + 3.5, y + 3.5, SPEED_LIMIT_W - 7, SPEED_LIMIT_H - 7)
 
       rl.draw_rectangle_rounded(shadow_rect, 0.22, 8, shadow)
       rl.draw_rectangle_rounded(sign_rect, 0.22, 8, white)
-      rl.draw_rectangle_rounded_lines_ex(inner_rect, 0.16, 8, 2.5, black)
+      rl.draw_rectangle_rounded_lines_ex(inner_rect, 0.16, 8, 2.2, black)
 
-      _draw_text_centered(self._font_semi_bold, "SPEED", 13, cx, y + 16, black)
-      _draw_text_centered(self._font_semi_bold, "LIMIT", 13, cx, y + 29, black)
-      font_size = 30 if len(limit_str) >= 3 else 42
-      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 60, txt_color)
+      _draw_text_centered(self._font_semi_bold, "SPEED", 11, cx, y + 14, black)
+      _draw_text_centered(self._font_semi_bold, "LIMIT", 11, cx, y + 25, black)
+      font_size = 26 if len(limit_str) >= 3 else 36
+      _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 52, txt_color)
+      return x + SPEED_LIMIT_W + SLOWDOWN_PILL_GAP
+
+  def _draw_slowdown_pill(self, rect: rl.Rectangle, left_x: float) -> None:
+    """Draw frosted bottom pill explaining curve (SCC-V/M) or speed-limit (SLA) slowdowns."""
+    why = self._slowdown.why if self._can_draw_top_icons else None
+    if why == Why.CURVE:
+      self._slowdown_last_why = why
+      self._slowdown_last_text = tr("Curve ahead")
+    elif why == Why.LIMIT and self._has_speed_limit:
+      self._slowdown_last_why = why
+      self._slowdown_last_text = tr("New limit {n}").format(n=round(self._speed_limit))
+
+    alpha = self._slowdown_alpha_filter.update(1.0 if (why is not None and self._slowdown_last_text) else 0.0)
+    if alpha < 1e-2 or self._slowdown_last_why is None or not self._slowdown_last_text:
+      return
+
+    text_sz = measure_text_cached(self._font_semi_bold, self._slowdown_last_text, SLOWDOWN_FONT_SIZE)
+    pill_w = SLOWDOWN_PILL_PAD_X * 2 + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP + text_sz.x
+    # Keep clear of bottom-right live switch pill (or ConfidenceBall column)
+    right_bound = (
+      rect.x + rect.width - LIVE_PILL_MARGIN_X - LIVE_PILL_W - 8
+      if self._live_long_switch_active
+      else rect.x + rect.width - LIVE_PILL_MARGIN_X
+    )
+    if left_x + pill_w > right_bound:
+      return
+
+    y = rect.y + rect.height - SLOWDOWN_PILL_H - LIVE_PILL_MARGIN_Y
+    mid_y = y + SLOWDOWN_PILL_H / 2
+    pill = rl.Rectangle(left_x, y, pill_w, SLOWDOWN_PILL_H)
+
+    bg = rl.Color(12, 12, 16, int(215 * alpha))
+    border = rgb_color(SLOWDOWN_AMBER, 0.85 * alpha) if self._slowdown_last_why == Why.CURVE else rl.Color(255, 255, 255, int(190 * alpha))
+    rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.8, border)
+
+    icon_x = left_x + SLOWDOWN_PILL_PAD_X
+    if self._slowdown_last_why == Why.CURVE:
+      amber = rgb_color(SLOWDOWN_AMBER, alpha)
+      pts = [rl.Vector2(icon_x + 5, mid_y + 10), rl.Vector2(icon_x + 5, mid_y + 3)]
+      pts += [rl.Vector2(icon_x + 14 - 9 * math.cos(a), mid_y + 3 - 9 * math.sin(a)) for a in (math.pi / 2 * i / 8 for i in range(1, 9))]
+      for a, b in pairwise(pts):
+        rl.draw_line_ex(a, b, 3.8, amber)
+      fill_poly([rl.Vector2(icon_x + 14, mid_y - 11), rl.Vector2(icon_x + 14, mid_y + 1), rl.Vector2(icon_x + 23, mid_y - 5)], amber)
+    else:
+      box = rl.Rectangle(icon_x + 3, mid_y - 11, 18, 22)
+      rl.draw_rectangle_rounded(box, 0.24, 8, rgb_color(SLOWDOWN_PAPER, alpha))
+      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(box.x + 2, box.y + 2, 14, 18), 0.2, 8, 1.2, rgb_color(SLOWDOWN_INK, alpha))
+      fill_poly([rl.Vector2(icon_x + 7.5, mid_y - 2.5), rl.Vector2(icon_x + 12, mid_y + 5.5), rl.Vector2(icon_x + 16.5, mid_y - 2.5)],
+                rgb_color(SLOWDOWN_INK, alpha))
+
+    txt_x = icon_x + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP
+    rl.draw_text_ex(self._font_semi_bold, self._slowdown_last_text,
+                    rl.Vector2(txt_x, mid_y - text_sz.y / 2), SLOWDOWN_FONT_SIZE, 0, rl.Color(255, 255, 255, int(240 * alpha)))
 
   def _draw_torque_uncalibrated_icon(self, rect: rl.Rectangle) -> None:
     visible = self._show_torque_uncalibrated and self._can_draw_top_icons
@@ -271,7 +376,8 @@ class HudRendererSP(HudRenderer):
   def _render(self, rect: rl.Rectangle) -> None:
     super()._render(rect)
     self.blind_spot_indicators.render(rect)
-    self._draw_speed_limit(rect)
+    slowdown_x = self._draw_speed_limit(rect)
+    self._draw_slowdown_pill(rect, slowdown_x)
     self._draw_torque_uncalibrated_icon(rect)
     self._draw_es_guard_badge(rect)
     self._draw_live_long_pill(rect)
