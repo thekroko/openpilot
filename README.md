@@ -13,7 +13,7 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
 
 ### Summary of Changes vs. `sunnypilot/staging`
 - **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Driving → `long mode` = `Alpha`*):
-  - Empirically calibrated speed-compensated throttle, CVT RPM (with highway overdrive floor & continuous zero-accel slope), and piecewise hydraulic brake maps for the 4,500 lb Ascent with road-pitch gravity feedforward, speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `ES_Distance.Signal2=1` pin, `Brake_Pressure` max 800), highway passive E2E drift floor (`>56 mph` smooth `-0.20 → -0.10 m/s²` blend), and spurious EyeSight disengage/standstill beep suppression.
+  - Empirically calibrated speed-compensated throttle, CVT RPM (with highway overdrive floor & continuous zero-accel slope), and piecewise hydraulic brake maps for the 4,500 lb Ascent with factory CAN `G_Sensor` road-grade feedforward (fallback to device pitch), hysteresis brake lights (`ON ≥ 70` / `OFF < 25`), speed-dependent Panda safety limits (`Cruise_Throttle` 3600–5000, `ES_Distance.Signal2=1` pin, `Brake_Pressure` max 800), highway passive E2E drift floor (`>56 mph` smooth `-0.20 → -0.10 m/s²` blend), and spurious EyeSight disengage/standstill beep suppression.
   - Camera-bus-only `0x138 Brake_Pressure_L_R`, `0x13c Brake_Status` (`ES_Brake` + VDC active flag), and `0x40 Throttle` echoes (with standstill hold-release tap) keep Bus 2 EyeSight fault-free during openpilot longitudinal braking/acceleration.
   - Atomic hardware 6-message AEB handoff via Panda `subaru_fwd_hook` (triggered on `AEB_Status`, FCW alerts, or pre-charge braking) preserves zero-latency factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy), plus a configurable **EyeSight Lead-Brake Guard** (*Cruise* / *Driving* toggle) that honors drastic stereo EyeSight ACC lead braking while zeroing openpilot's PID integrator.
   - Steering-wheel Cruise Distance Up/Down bar sync maps Subaru `ES_DashStatus.Cruise_Distance` directly to openpilot `LongitudinalPersonality` (`1 bar → Aggressive`, `2 bars → Standard`, `3–4 bars → Relaxed`), plus green cluster lane lines, green/white standby icons, standstill `HOLD`, and cluster FCW alerts.
@@ -21,7 +21,7 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
 - **Subaru Safety, MADS & Calibration Reliability**:
   - Fixed Subaru MADS ↔ Panda lateral state-desync (`LKAS Fault` / `Cruise Fault`) in both Panda `subaru.h` and `mads.py`.
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
-  - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`).
+  - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`), lowered torque steering-saturation check to `5 m/s` (matching angle control), and guarded `desire_helper` against post-EPS-fault lane-change triggers.
 - **Comma 4 (`mici`) UI**:
   - Rebranded on-device title to `subpilot` with a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ acc`).
   - Added top-center map speed limit sign (with dedicated display toggle on device & sunnylink), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).

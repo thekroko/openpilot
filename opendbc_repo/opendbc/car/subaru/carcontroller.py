@@ -41,9 +41,10 @@ class CarController(CarControllerBase, SnGCarController):
 
     self.cruise_button_prev = 0
     self.steer_rate_counter = 0
-    self.pitch = FirstOrderFilter(0.0, 0.5, DT_CTRL)
+    self.grade = FirstOrderFilter(0.0, 0.5, DT_CTRL)
     self.stock_aeb = False
     self.brake_last = 0
+    self.brake_lights = False
     self.throttle_last = CarControllerParams.THROTTLE_INACTIVE
     self._gas_tap_frames = 0
     self._lead_hold = 0
@@ -94,11 +95,15 @@ class CarController(CarControllerBase, SnGCarController):
 
     can_sends = []
 
-    # Track road pitch every tick (even disengaged) so grade feedforward is converged at engagement
+    # Track road grade every tick (even disengaged) so grade feedforward is converged at engagement.
+    # Prefer the car's factory G_Sensor.Longitudinal - aEgo (immune to windshield mount bias and squat/dive);
+    # fall back to device pitch when G_Sensor is unavailable.
     orientation_ned = getattr(CC, "orientationNED", ())
-    if len(orientation_ned) == 3:
-      self.pitch.update(orientation_ned[1])
-    accel_grade = float(np.clip(math.sin(self.pitch.x) * ACCELERATION_DUE_TO_GRAVITY, -GRADE_FF_MAX, GRADE_FF_MAX))
+    if bool(getattr(CS, "g_sensor_seen", False)):
+      self.grade.update(float(CS.g_sensor_long) - float(getattr(CS.out, "aEgo", 0.0)))
+    elif len(orientation_ned) == 3:
+      self.grade.update(math.sin(orientation_ned[1]) * ACCELERATION_DUE_TO_GRAVITY)
+    accel_grade = float(np.clip(self.grade.x, -GRADE_FF_MAX, GRADE_FF_MAX))
 
     if hud_control.leadVisible:
       self._lead_hold = LEAD_HOLD_FRAMES
@@ -242,6 +247,9 @@ class CarController(CarControllerBase, SnGCarController):
         self._es_brake_guard_latched = False
         self._es_brake_guard_bp = 0
 
+      lights_thresh = CarControllerParams.BRAKE_LIGHTS_OFF if self.brake_lights else CarControllerParams.BRAKE_LIGHTS_ON
+      self.brake_lights = (cruise_brake >= lights_thresh) if (effective_alpha and CC.longActive) else False
+
       if self.CP.openpilotLongitudinalControl:
         if effective_alpha:
           if not (self.CP.flags & SubaruFlags.DISABLE_EYESIGHT):
@@ -278,10 +286,10 @@ class CarController(CarControllerBase, SnGCarController):
           if self.frame % 5 == 0 and (CS.es_distance_seen or bool(self.CP.flags & SubaruFlags.DISABLE_EYESIGHT)):
             can_sends.append(subarucan.create_es_status(self.packer, self.frame // 5, CS.es_status_msg,
                                                         True, CC.longActive, cruise_rpm,
-                                                        (cruise_brake >= 70) or stock_aeb_active, cruise_hold))
+                                                        self.brake_lights or stock_aeb_active, cruise_hold))
 
             can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg,
-                                                       True, CC.longActive, cruise_brake))
+                                                       True, CC.longActive, cruise_brake, brake_lights=self.brake_lights))
             self.brake_last = cruise_brake if CC.longActive else 0
             self.throttle_last = cruise_throttle if CC.longActive else CarControllerParams.THROTTLE_INACTIVE
 
@@ -320,7 +328,7 @@ class CarController(CarControllerBase, SnGCarController):
       if self.frame % 10 == 0:
         pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
                        CS.es_dashstatus_msg.get("PCB_Off", 0))
-        dash_brake_lights = ((cruise_brake >= 70) or stock_aeb_active) if effective_alpha else stock_aeb_active
+        dash_brake_lights = (self.brake_lights or stock_aeb_active) if effective_alpha else stock_aeb_active
         brake_pressed = bool(getattr(CS.out, "brakePressed", False))
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         effective_alpha, CC.longActive, dash_lead_visible,

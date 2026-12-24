@@ -36,12 +36,15 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self._brake_pressure_age = RX_STALE_FRAMES + 1
     self._brake_status_age = RX_STALE_FRAMES + 1
     self._throttle_age = RX_STALE_FRAMES + 1
+    self._g_sensor_age = RX_STALE_FRAMES + 1
     self.es_distance_seen = False
     self.es_brake_seen = False
     self.es_status_seen = False
     self.brake_pressure_seen = False
     self.brake_status_seen = False
     self.throttle_seen = False
+    self.g_sensor_seen = False
+    self.g_sensor_long = 0.0
     self.brake_pressure_msg = {}
     self.brake_status_msg = {}
     self.throttle_msg = {}
@@ -104,6 +107,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
         ret.accFaulted = eyesight_fault
 
     cp_wheels = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
+      self.g_sensor_long = float(cp_wheels.vl["G_Sensor"]["Longitudinal"])
+      if len(cp_wheels.vl_all["G_Sensor"]["Longitudinal"]) > 0:
+        self._g_sensor_age = 0
+      elif self._g_sensor_age <= RX_STALE_FRAMES:
+        self._g_sensor_age += 1
+      self.g_sensor_seen = self._g_sensor_age <= RX_STALE_FRAMES
     self.parse_wheel_speeds(ret,
       cp_wheels.vl["Wheel_Speeds"]["FL"],
       cp_wheels.vl["Wheel_Speeds"]["FR"],

@@ -689,6 +689,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.brake_pressure_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
+    self.assertFalse(cs.g_sensor_seen)
 
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
     a_d, d_d, _ = packer.make_can_msg("ES_Distance", CanBus.camera, {"COUNTER": 1})
@@ -697,8 +698,9 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     a_p, d_p, _ = packer.make_can_msg("Brake_Pressure_L_R", CanBus.main, {"COUNTER": 1})
     a_s, d_s, _ = packer.make_can_msg("Brake_Status", CanBus.main, {"COUNTER": 1})
     a_t, d_t, _ = packer.make_can_msg("Throttle", CanBus.main, {"COUNTER": 1})
+    a_g, d_g, _ = packer.make_can_msg("G_Sensor", CanBus.main, {"Longitudinal": 0.8})
     parsers[Bus.cam].update([(0, [(a_d, d_d, CanBus.camera), (a_b, d_b, CanBus.camera), (a_es, d_es, CanBus.camera)])])
-    parsers[Bus.pt].update([(0, [(a_p, d_p, CanBus.main), (a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main)])])
+    parsers[Bus.pt].update([(0, [(a_p, d_p, CanBus.main), (a_s, d_s, CanBus.main), (a_t, d_t, CanBus.main), (a_g, d_g, CanBus.main)])])
     cs.update(parsers)
     self.assertTrue(cs.es_distance_seen)
     self.assertTrue(cs.es_brake_seen)
@@ -706,8 +708,10 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertTrue(cs.brake_pressure_seen)
     self.assertTrue(cs.brake_status_seen)
     self.assertTrue(cs.throttle_seen)
+    self.assertTrue(cs.g_sensor_seen)
+    self.assertAlmostEqual(cs.g_sensor_long, 0.8, places=2)
 
-    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all six expire to False
+    # Without new RX for RX_STALE_FRAMES+1 ticks (>250 ms), all seven expire to False
     for _ in range(RX_STALE_FRAMES + 1):
       parsers[Bus.cam].update([(0, [])])
       parsers[Bus.pt].update([(0, [])])
@@ -718,6 +722,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertFalse(cs.brake_pressure_seen)
     self.assertFalse(cs.brake_status_seen)
     self.assertFalse(cs.throttle_seen)
+    self.assertFalse(cs.g_sensor_seen)
 
   def test_carstate_cruise_distance_bar_sync(self):
     packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
@@ -761,6 +766,83 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(_send_dist(cs, parsers, 3, 9), 2)
     self.assertEqual(_send_dist(cs, parsers, 2, 10), 1)
     self.assertEqual(_send_dist(cs, parsers, 1, 11), 0)
+
+  def test_g_sensor_grade_overrides_device_pitch_and_rejects_squat(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+
+    def _run_gs(g_long, a_ego, pitch_rad=0.0):
+      ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+      cs = _make_cs(v_ego=15.0)
+      cs.out.aEgo = a_ego
+      cs.g_sensor_seen = True
+      cs.g_sensor_long = g_long
+      for _ in range(300):
+        ctrl.update(_make_cc(long_active=False, orientation_ned=(0.0, pitch_rad, 0.0)), SimpleNamespace(), cs, 0)
+      ctrl.frame = 0
+      _, sends = ctrl.update(_make_cc(long_active=True, accel=0.0, orientation_ned=(0.0, pitch_rad, 0.0)), SimpleNamespace(), cs, 0)
+      return _decode_sends(sends)
+
+    # Flat road accelerating hard (+1.5 m/s^2) with windshield squat (+0.05 rad):
+    # G_Sensor.Longitudinal == aEgo -> net grade 0.0, completely ignoring device pitch bias/squat
+    vl_flat = _run_gs(g_long=0.0, a_ego=0.0, pitch_rad=0.0)
+    vl_squat = _run_gs(g_long=1.5, a_ego=1.5, pitch_rad=0.05)
+    self.assertEqual(vl_squat["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"])
+
+    # True +0.8 m/s^2 (~8%) uphill at steady speed -> adds significant throttle even if device pitch reads 0
+    vl_up = _run_gs(g_long=0.8, a_ego=0.0, pitch_rad=0.0)
+    self.assertGreater(vl_up["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] + 300)
+
+    # True -0.8 m/s^2 (~-8%) downhill -> reduces throttle and enters hydraulic braking
+    vl_down = _run_gs(g_long=-0.8, a_ego=0.0, pitch_rad=0.0)
+    self.assertLess(vl_down["ES_Distance"]["Cruise_Throttle"], vl_flat["ES_Distance"]["Cruise_Throttle"] - 300)
+    self.assertGreater(vl_down["ES_Brake"]["Brake_Pressure"], 0)
+
+  def test_brake_light_hysteresis(self):
+    cp, cp_sp = _make_ascent_cp(alpha_long=True)
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    cs = _make_cs(v_ego=15.0)
+
+    def _step(accel, long_active=True):
+      ctrl.frame = 0
+      _, sends = ctrl.update(_make_cc(long_active=long_active, accel=accel), SimpleNamespace(), cs, 0)
+      return _decode_sends(sends)
+
+    # Light braking below ON threshold (70 BP): lights stay OFF
+    vl1 = _step(-0.45)  # ~50 BP
+    self.assertGreater(vl1["ES_Brake"]["Brake_Pressure"], 25)
+    self.assertLess(vl1["ES_Brake"]["Brake_Pressure"], CarControllerParams.BRAKE_LIGHTS_ON)
+    self.assertEqual(vl1["ES_Brake"]["Cruise_Brake_Lights"], 0)
+    self.assertEqual(vl1["ES_Status"]["Brake_Lights"], 0)
+    self.assertEqual(vl1["ES_DashStatus"]["Brake_Lights"], 0)
+
+    # Crossing >= 70 BP turns lights ON across ES_Brake, ES_Status, and ES_DashStatus
+    vl2 = _step(-0.8)  # > 100 BP
+    self.assertGreaterEqual(vl2["ES_Brake"]["Brake_Pressure"], CarControllerParams.BRAKE_LIGHTS_ON)
+    self.assertEqual(vl2["ES_Brake"]["Cruise_Brake_Lights"], 1)
+    self.assertEqual(vl2["ES_Status"]["Brake_Lights"], 1)
+    self.assertEqual(vl2["ES_DashStatus"]["Brake_Lights"], 1)
+
+    # Easing back to ~50 BP (between OFF=25 and ON=70) keeps lights ON without flicker
+    vl3 = _step(-0.45)
+    self.assertGreaterEqual(vl3["ES_Brake"]["Brake_Pressure"], CarControllerParams.BRAKE_LIGHTS_OFF)
+    self.assertLess(vl3["ES_Brake"]["Brake_Pressure"], CarControllerParams.BRAKE_LIGHTS_ON)
+    self.assertEqual(vl3["ES_Brake"]["Cruise_Brake_Lights"], 1)
+    self.assertEqual(vl3["ES_Status"]["Brake_Lights"], 1)
+    self.assertEqual(vl3["ES_DashStatus"]["Brake_Lights"], 1)
+
+    # Dropping below OFF threshold (< 25 BP) turns lights OFF cleanly
+    vl4 = _step(-0.30)  # < 25 BP
+    self.assertLess(vl4["ES_Brake"]["Brake_Pressure"], CarControllerParams.BRAKE_LIGHTS_OFF)
+    self.assertEqual(vl4["ES_Brake"]["Cruise_Brake_Lights"], 0)
+    self.assertEqual(vl4["ES_Status"]["Brake_Lights"], 0)
+    self.assertEqual(vl4["ES_DashStatus"]["Brake_Lights"], 0)
+
+    # Disengaging immediately clears brake lights even if latched ON
+    _step(-0.8)
+    vl5 = _step(-0.8, long_active=False)
+    self.assertEqual(vl5["ES_Brake"]["Cruise_Brake_Lights"], 0)
+    self.assertEqual(vl5["ES_Status"]["Brake_Lights"], 0)
+    self.assertEqual(vl5["ES_DashStatus"]["Brake_Lights"], 0)
 
 
 if __name__ == "__main__":

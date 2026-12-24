@@ -36,6 +36,9 @@ class CarControllerParams:
 
   BRAKE_MIN = 0
   BRAKE_MAX = 600                # about -3.5m/s2 from testing
+  # Hysteresis thresholds matching EyeSight so brake lights don't flicker around light braking
+  BRAKE_LIGHTS_ON = 70
+  BRAKE_LIGHTS_OFF = 25
 
   RPM_MIN = 0
   RPM_MAX = 3600

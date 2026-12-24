@@ -100,7 +100,8 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
-    self.prev_one_blinker = one_blinker and lateral_active
+    # Steering returning after a temporary EPS fault is not a fresh blinker press
+    self.prev_one_blinker = one_blinker and (lateral_active or carstate.steerFaultTemporary)
 
     if self.lane_turn_direction != TurnDirection.none:
       self.turn_frames += 1
