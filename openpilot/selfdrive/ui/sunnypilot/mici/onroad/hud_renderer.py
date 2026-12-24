@@ -44,7 +44,7 @@ SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
 SLOWDOWN_PILL_H = 38
 SLOWDOWN_PILL_PAD_X = 12
 SLOWDOWN_PILL_GAP = 8
-SLOWDOWN_PILL_ROUNDNESS = 0.26  # ~5 px corner radius on 38 px height
+SLOWDOWN_PILL_ROUNDNESS = 0.42  # ~8 px corner radius on 38 px height
 SLOWDOWN_BG_RGB = (26, 28, 32)
 SLOWDOWN_BG_ALPHA = 225  # dark gray, very lightly transparent (~12% see-through)
 SLOWDOWN_ICON_W = 24
@@ -61,7 +61,7 @@ ES_GUARD_PILL_H = 24
 
 LIVE_PILL_W = 94
 LIVE_PILL_H = 38
-LIVE_PILL_ROUNDNESS = 0.26  # ~5 px corner radius on 38 px height
+LIVE_PILL_ROUNDNESS = 0.42  # ~8 px corner radius on 38 px height
 LIVE_PILL_MARGIN_X = 52  # clear of ConfidenceBall column (rect.width - 48..rect.width - 4)
 LIVE_PILL_MARGIN_Y = 12
 LIVE_PILL_FONT_SIZE = 22
