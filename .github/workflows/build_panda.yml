@@ -9,6 +9,7 @@ on:
       - "opendbc_repo/opendbc/sunnypilot/car/subaru/**"
       - "panda/board/**"
       - "openpilot/common/version.h"
+      - "openpilot/common/version.py"
       - ".github/workflows/build_panda.yml"
   workflow_dispatch:
     inputs:
