@@ -23,7 +23,7 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
   - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`), lowered torque steering-saturation check to `5 m/s` (matching angle control), and guarded `desire_helper` against post-EPS-fault lane-change triggers.
 - **Comma 4 (`mici`) UI**:
-  - Rebranded on-device title to `subpilot` with a snowy mountain sunrise loading screen and a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ acc`).
+  - Rebranded on-device title to `subpilot` with a snowy mountain sunrise loading screen, disabled bouncing sunnypilot screensaver, and a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ acc`).
   - Bottom-aligned driving HUD with map speed limit sign (with dedicated display toggle on device & sunnylink), "why did car slow down" pill (`Curve ahead` / `New limit`), on-road lead gap meter (`< 1.8 s` amber/red bar + seconds readout), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).
 - **Automated CI & Panda Firmware**:
   - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and longitudinal controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.

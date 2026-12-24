@@ -202,7 +202,8 @@ class UIStateSP:
     self.turn_signals = self.params.get_bool("ShowTurnSignals")
     self.boot_offroad_mode = self.params.get("DeviceBootMode", return_default=True)
     self.always_offroad = self.params.get_bool("OffroadMode")
-    self.screensaver_enabled = self.params.get_bool("ScreenSaverEnabled")
+    # Disable the bouncing sunnypilot logo screensaver; let the screen sleep cleanly offroad instead
+    self.screensaver_enabled = False
 
     if not self._sp_initialized:
       self._sp_initialized = True
