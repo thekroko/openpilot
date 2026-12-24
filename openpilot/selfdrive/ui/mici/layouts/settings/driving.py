@@ -9,67 +9,39 @@ from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import In
 from openpilot.sunnypilot.system.user_defaults import (
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
-  SUBARU_HYBRID_STOP_SIGN_KEY,
   SUBARU_LIVE_LONG_SWITCH_KEY,
   get_subpilot_pref,
   set_subpilot_pref,
 )
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
-SUBARU_LONG_MODES = ["None (ACC)", "ICBM", "ICBM+S", "Alpha"]
-_LONG_DEPENDENT_PARAMS = ("CustomAccIncrementsEnabled", "SmartCruiseControlVision", "SmartCruiseControlMap")
-
-
-def _ensure_icbm_scc_defaults(params) -> None:
-  if not params.get_bool("SmartCruiseControlVision") and not params.get_bool("SmartCruiseControlMap"):
-    params.put_bool("SmartCruiseControlVision", True, block=True)
-    params.put_bool("SmartCruiseControlMap", True, block=True)
+SUBARU_LONG_MODES = ["None (ACC)", "Alpha"]
 
 
 class SubaruLongModeToggle(BigMultiToggle):
   def __init__(self, on_change=None):
     self._on_change = on_change
-    self._stashed_long_prefs: dict[str, bool] | None = None
     super().__init__(
       "long mode",
       list(SUBARU_LONG_MODES),
       select_callback=self._apply_mode,
-      description="Cycle Subaru longitudinal mode (offroad only):\n" +
+      description="Toggle Subaru longitudinal mode (offroad only):\n" +
                   "None (ACC): Stock EyeSight ACC only.\n" +
-                  "ICBM: Stock EyeSight ACC + cruise button control (SCC-V/M, SLA).\n" +
-                  "ICBM+S: Stock EyeSight + ICBM + stop-sign/red-light override.\n" +
                   "Alpha: Full openpilot longitudinal + factory EyeSight AEB.",
     )
     self.refresh()
-
-  def clear_stash(self):
-    self._stashed_long_prefs = None
 
   def _available_options(self) -> list[str]:
     CP = ui_state.CP
     if CP is None or CP.brand != "subaru":
       return []
-    is_ascent = CP.carFingerprint == "SUBARU_ASCENT"
-    icbm_avail = is_ascent or (ui_state.CP_SP is not None and ui_state.CP_SP.intelligentCruiseButtonManagementAvailable)
     alpha_avail = CP.alphaLongitudinalAvailable and not ui_state.is_release
-
-    opts = ["None (ACC)"]
-    if icbm_avail:
-      opts.append("ICBM")
-      if is_ascent:
-        opts.append("ICBM+S")
-    if alpha_avail:
-      opts.append("Alpha")
-    return opts
+    return ["None (ACC)", "Alpha"] if alpha_avail else ["None (ACC)"]
 
   def _read_mode(self) -> str:
     params = ui_state.params
     if "Alpha" in self._options and params.get_bool("AlphaLongitudinalEnabled"):
       return "Alpha"
-    if "ICBM" in self._options and params.get_bool("IntelligentCruiseButtonManagement"):
-      if "ICBM+S" in self._options and bool(get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True)):
-        return "ICBM+S"
-      return "ICBM"
     return "None (ACC)"
 
   def refresh(self):
@@ -82,39 +54,7 @@ class SubaruLongModeToggle(BigMultiToggle):
       self.set_visible(False)
 
   def _apply_mode(self, mode: str):
-    params = ui_state.params
-
-    if mode == "None (ACC)":
-      # Preserve SCC-V/M & custom ACC prefs if the user is just tapping past None (ACC) to ICBM/ICBM+S
-      if self._stashed_long_prefs is None:
-        cur = {k: params.get_bool(k) for k in _LONG_DEPENDENT_PARAMS}
-        if any(cur.values()):
-          self._stashed_long_prefs = cur
-      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
-      params.put_bool("IntelligentCruiseButtonManagement", False, block=True)
-      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
-    elif mode == "ICBM":
-      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
-      params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
-      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
-    elif mode == "ICBM+S":
-      params.put_bool("AlphaLongitudinalEnabled", False, block=True)
-      params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
-      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, True, params=params, bump_version=True)
-    elif mode == "Alpha":
-      set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, bump_version=True)
-      params.put_bool("IntelligentCruiseButtonManagement", False, block=True)
-      params.put_bool("AlphaLongitudinalEnabled", True, block=True)
-
-    if mode != "None (ACC)" and self._stashed_long_prefs:
-      for k, v in self._stashed_long_prefs.items():
-        if v:
-          params.put_bool(k, True, block=True)
-      self._stashed_long_prefs = None
-
-    if mode in ("ICBM", "ICBM+S"):
-      _ensure_icbm_scc_defaults(params)
-
+    ui_state.params.put_bool("AlphaLongitudinalEnabled", mode == "Alpha", block=True)
     restart_needed_callback()
     if self._on_change is not None:
       self._on_change()
@@ -158,18 +98,18 @@ class DrivingLayoutMici(NavScroller):
       "live long switch",
       initial_state=bool(get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=ui_state.params, force=True)),
       toggle_callback=self._on_live_long_switch_toggle,
-      description="In Alpha Longitudinal (offroad toggle), show an on-road HUD pill to cycle live through Stock ACC (green), " +
-                  "ICBM (yellow), and Alpha (orange). Mode changes apply once ACC is disengaged.",
+      description="In Alpha Longitudinal (offroad toggle), show an on-road HUD pill to switch live between Stock ACC (green) " +
+                  "and Alpha (orange). Mode changes apply once ACC is disengaged.",
     )
     self._scc_vision_toggle = BigParamControl(
       "scc vision",
       "SmartCruiseControlVision",
-      description="Slow down for curves ahead using the vision model's predicted path (used by ICBM and Alpha).",
+      description="Slow down for curves ahead using the vision model's predicted path (used by Alpha Long).",
     )
     self._scc_map_toggle = BigParamControl(
       "scc map",
       "SmartCruiseControlMap",
-      description="Slow down for curves ahead using offline map curvature data (used by ICBM and Alpha).",
+      description="Slow down for curves ahead using offline map curvature data (used by Alpha Long).",
     )
     self._personality_toggle = BigMultiParamToggle("driving personality", "LongitudinalPersonality", ["aggressive", "standard", "relaxed"],
                                                    description="Standard is recommended.\n" +
@@ -243,7 +183,6 @@ class DrivingLayoutMici(NavScroller):
 
   def show_event(self):
     super().show_event()
-    self._subaru_long_mode_toggle.clear_stash()
     self._update_toggles()
 
   def _on_speed_limit_sign_toggle(self, state: bool):
@@ -255,9 +194,6 @@ class DrivingLayoutMici(NavScroller):
 
   def _on_live_long_switch_toggle(self, state: bool):
     set_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, state, params=ui_state.params, bump_version=True)
-    if state:
-      _ensure_icbm_scc_defaults(ui_state.params)
-      self._update_toggles()
     restart_needed_callback()
 
   def _update_toggles(self):

@@ -9,12 +9,8 @@
 
 void subaru_common_init(void) {
   const uint16_t SUBARU_PARAM_SP_STOP_AND_GO = 1;
-  const uint16_t SUBARU_PARAM_SP_ICBM = 2;
-  const uint16_t SUBARU_PARAM_SP_HYBRID_LONG = 4;
 
   safety_setup.subaru_stop_and_go = GET_FLAG(safety_setup.current_safety_param_sp, SUBARU_PARAM_SP_STOP_AND_GO);
-  safety_setup.subaru_icbm = GET_FLAG(safety_setup.current_safety_param_sp, SUBARU_PARAM_SP_ICBM);
-  safety_setup.subaru_hybrid_long = GET_FLAG(safety_setup.current_safety_param_sp, SUBARU_PARAM_SP_HYBRID_LONG);
 }
 
 /*

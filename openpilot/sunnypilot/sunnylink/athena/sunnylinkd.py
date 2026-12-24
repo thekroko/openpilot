@@ -40,7 +40,6 @@ from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import genera
 from openpilot.sunnypilot.system.user_defaults import (
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
-  SUBARU_HYBRID_STOP_SIGN_KEY,
   SUBARU_LIVE_LONG_SWITCH_KEY,
   get_subpilot_pref,
   set_subpilot_pref,
@@ -181,7 +180,7 @@ def toggleLogUpload(enabled: bool):
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
   keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_HYBRID_STOP_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY, SUBARU_LIVE_LONG_SWITCH_KEY):
+  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY, SUBARU_LIVE_LONG_SWITCH_KEY):
     if virtual_key not in keys:
       keys.append(virtual_key)
   return keys
@@ -230,9 +229,6 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
     for key in params_keys:
       if key == SHOW_SPEED_LIMIT_SIGN_KEY:
         value = b"1" if get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=params, force=True) else b"0"
-        param_type_val = int(ParamKeyType.BOOL.value)
-      elif key == SUBARU_HYBRID_STOP_SIGN_KEY:
-        value = b"1" if get_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, False, params=params, force=True) else b"0"
         param_type_val = int(ParamKeyType.BOOL.value)
       elif key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
         value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True) else b"0"
@@ -284,22 +280,6 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
         set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, enabled, params=params, bump_version=False)
       except Exception as e:
         cloudlog.error(f"sunnylinkd.saveParams.show_speed_limit_sign.exception {e}")
-      continue
-
-    if key == SUBARU_HYBRID_STOP_SIGN_KEY:
-      try:
-        raw = base64.b64decode(value)
-        if compression:
-          raw = gzip.decompress(raw)
-        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
-        if params.get_bool("IsOffroad"):
-          set_subpilot_pref(SUBARU_HYBRID_STOP_SIGN_KEY, enabled, params=params, bump_version=False)
-          if enabled:
-            params.put_bool("IntelligentCruiseButtonManagement", True, block=True)
-        else:
-          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruHybridStopSign while onroad")
-      except Exception as e:
-        cloudlog.error(f"sunnylinkd.saveParams.subaru_hybrid_stop_sign.exception {e}")
       continue
 
     if key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:

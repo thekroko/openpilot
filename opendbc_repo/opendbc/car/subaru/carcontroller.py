@@ -10,12 +10,11 @@ from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarContr
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
-from opendbc.sunnypilot.car.subaru.hybrid_long import (ASCENT_BRAKE_PRESSURE_ECHO_BP, ASCENT_BRAKE_PRESSURE_ECHO_V,
+from opendbc.sunnypilot.car.subaru.ascent_long import (ASCENT_BRAKE_PRESSURE_ECHO_BP, ASCENT_BRAKE_PRESSURE_ECHO_V,
                                                        ASCENT_THROTTLE_ECHO_BP, ASCENT_THROTTLE_ECHO_V,
                                                        ASCENT_VDC_BRAKE_ACTIVE_BP, GAS_TAP_MAX_FRAMES, GAS_TAP_PEDAL,
-                                                       LiveLongMode, SubaruHybridLongController, compute_ascent_longitudinal,
+                                                       LiveLongMode, compute_ascent_longitudinal,
                                                        parse_live_long_mode, read_live_long_mode_pref)
-from opendbc.sunnypilot.car.subaru.icbm import IntelligentCruiseButtonManagementInterface
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarController
 from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 
@@ -34,12 +33,10 @@ EYESIGHT_GUARD_EXIT_BRAKE = 180   # hysteresis floor to prevent chatter
 EYESIGHT_GUARD_RATE_UP = 120      # max Brake_Pressure increase per 20 Hz tick (~0.2 s smooth entry ramp)
 
 
-class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButtonManagementInterface, SubaruHybridLongController):
+class CarController(CarControllerBase, SnGCarController):
   def __init__(self, dbc_names, CP, CP_SP):
     CarControllerBase.__init__(self, dbc_names, CP, CP_SP)
     SnGCarController.__init__(self, CP, CP_SP)
-    IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
-    SubaruHybridLongController.__init__(self, CP, CP_SP)
     self.apply_torque_last = 0
 
     self.cruise_button_prev = 0
@@ -87,9 +84,6 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       self._live_long_mode_initialized = True
     elif acc_disengaged and req_mode != self._live_long_mode:
       self._live_long_mode = req_mode
-
-    if self._live_long_mode != LiveLongMode.ICBM:
-      self.reset_icbm(cooldown=False)
 
     return self._live_long_mode == LiveLongMode.ALPHA
 
@@ -295,7 +289,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
                                                           True,
                                                           (cruise_brake > 0) or (stock_aeb_active and CC.longActive), cruise_throttle))
         else:
-          # Live-switched to Stock EyeSight ACC or ICBM: verbatim Bus 0 <-> Bus 2 passthrough (+ ICBM pulses in ICBM mode)
+          # Live-switched to Stock EyeSight ACC: verbatim Bus 0 <-> Bus 2 passthrough
           self._gas_tap_frames = 0
           self.brake_last = 0
           self.throttle_last = CarControllerParams.THROTTLE_INACTIVE
@@ -315,21 +309,10 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
             if es_brake_fresh:
               can_sends.append(subarucan.create_es_brake(self.packer, self.frame // 5, CS.es_brake_msg, False, False, 0))
             if CS.es_distance_seen:
-              if self._live_long_mode == LiveLongMode.ICBM:
-                can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, self.frame, pcm_cancel_cmd))
-              else:
-                can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, CanBus.main, pcm_cancel_cmd, False))
+              can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, CanBus.main, pcm_cancel_cmd, False))
       else:
         self._gas_tap_frames = 0
-        if self.hybrid_enabled:
-          can_sends.extend(SubaruHybridLongController.update_hybrid(
-            self, CC, CC_SP, CS, self.packer, self.frame, pcm_cancel_cmd,
-            lambda _cs, _cc_sp, _packer, _frame, _cancel: IntelligentCruiseButtonManagementInterface.update_icbm(self, _cs, _cc_sp, _packer, _frame, _cancel),
-            accel_grade=accel_grade,
-          ))
-        elif self.icbm_enabled:
-          can_sends.extend(IntelligentCruiseButtonManagementInterface.update_icbm(self, CS, CC_SP, self.packer, self.frame, pcm_cancel_cmd))
-        elif pcm_cancel_cmd:
+        if pcm_cancel_cmd:
           if not (self.CP.flags & SubaruFlags.HYBRID):
             bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
             can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
@@ -337,7 +320,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
       if self.frame % 10 == 0:
         pcb_off = bool((self.CP.flags & SubaruFlags.DISABLE_EYESIGHT) or CS.out.carFaultedNonCritical or
                        CS.es_dashstatus_msg.get("PCB_Off", 0))
-        dash_brake_lights = ((cruise_brake >= 70) or stock_aeb_active) if effective_alpha else (self.hybrid_braking or stock_aeb_active)
+        dash_brake_lights = ((cruise_brake >= 70) or stock_aeb_active) if effective_alpha else stock_aeb_active
         brake_pressed = bool(getattr(CS.out, "brakePressed", False))
         can_sends.append(subarucan.create_es_dashstatus(self.packer, self.frame // 10, CS.es_dashstatus_msg, CC.enabled,
                                                         effective_alpha, CC.longActive, dash_lead_visible,
@@ -374,9 +357,7 @@ class CarController(CarControllerBase, SnGCarController, IntelligentCruiseButton
     new_actuators = actuators.as_builder()
     new_actuators.torque = self.apply_torque_last / self.p.STEER_MAX
     new_actuators.torqueOutputCan = self.apply_torque_last
-    if self.hybrid_enabled:
-      new_actuators.speed = float(int(self.hybrid_state))
-    elif self.live_long_switch_enabled:
+    if self.live_long_switch_enabled:
       if self._live_long_mode == LiveLongMode.ALPHA:
         new_actuators.speed = 1.0 if es_guard_applied else 0.0
       else:

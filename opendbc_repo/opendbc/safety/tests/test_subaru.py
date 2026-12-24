@@ -137,96 +137,6 @@ class TestSubaruGen1TorqueStopAndGoSafety(TestSubaruGen1TorqueStockLongitudinalS
   FWD_BLACKLISTED_ADDRS = {**fwd_blacklisted_addr(), SUBARU_MAIN_BUS: [SubaruMsg.Throttle, SubaruMsg.Brake_Pedal]}
 
 
-class TestSubaruGen1TorqueIcbmSafety(TestSubaruGen1TorqueStockLongitudinalSafety):
-  _safety_param_sp = SubaruSafetyFlagsSP.ICBM
-
-  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS, SubaruMsg.ES_Distance, SubaruMsg.ES_DashStatus,
-                                               SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment)}
-  FWD_BLACKLISTED_ADDRS = {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_Distance, SubaruMsg.ES_DashStatus,
-                                            SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment]}
-
-  def _es_distance_msg(self, bus=SUBARU_MAIN_BUS, **overrides):
-    values = {
-      "Cruise_Throttle": 2900,
-      "Cruise_Brake_Active": 0,
-      "Cruise_Fault": 0,
-      "Cruise_EPB": 0,
-      "Close_Distance": 2.0,
-      "Cruise_Cancel": 0,
-      "Cruise_Set": 0,
-      "Cruise_Resume": 0,
-      "Signal6": 0,
-    }
-    values.update(overrides)
-    return self.packer.make_can_msg_safety("ES_Distance", bus, values)
-
-  def test_icbm_es_distance_passthrough_and_buttons(self):
-    # Before any Bus 2 ES_Distance RX, non-cancel TX must be blocked
-    self.safety.set_controls_allowed(True)
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS)))
-
-    # Receive live EyeSight ES_Distance on Bus 2
-    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, COUNTER=1, Cruise_Throttle=2900)))
-
-    # Unmodified passthrough allowed whether controls_allowed is True or False
-    for allowed in (False, True):
-      self.safety.set_controls_allowed(allowed)
-      self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900)))
-
-    # Button injection blocked when controls_allowed is False
-    self.safety.set_controls_allowed(False)
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1)))
-
-    # Button injection allowed when controls_allowed is True and non-button bytes match Bus 2
-    self.safety.set_controls_allowed(True)
-    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
-    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1)))
-
-    # Simultaneous Set + Resume must be blocked
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Set=1, Cruise_Resume=1)))
-
-    # Modifying Cruise_Cancel with active throttle must be blocked
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Cancel=1)))
-
-    # Any unauthorized edit to throttle, brake_active, fault, EPB, distance, or Signal6 must be blocked
-    for field, bad_val in [
-      ("Cruise_Throttle", 2901),
-      ("Cruise_Throttle", 2899),
-      ("Cruise_Brake_Active", 1),
-      ("Cruise_Fault", 1),
-      ("Cruise_EPB", 1),
-      ("Close_Distance", 3.0),
-      ("Signal6", 1),
-    ]:
-      with self.subTest(field=field, bad_val=bad_val):
-        self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, **{field: bad_val})))
-        self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Resume=1, **{field: bad_val})))
-
-    # 2-slot RX ring absorbs 100 Hz <-> 20 Hz scheduling jitter without allowing unseen values
-    self.assertTrue(self._rx(self._es_distance_msg(SUBARU_CAM_BUS, COUNTER=2, Cruise_Throttle=2910)))
-    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2900, Cruise_Resume=1)))
-    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2905, Cruise_Resume=1)))
-
-    # Stale Bus 2 ES_Distance (>250 ms) must expire and be blocked even for verbatim passthrough
-    self.safety.set_timer(200000)
-    self.assertTrue(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910)))
-    self.safety.set_timer(260000)
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910)))
-    self.assertFalse(self._tx(self._es_distance_msg(SUBARU_MAIN_BUS, Cruise_Throttle=2910, Cruise_Resume=1)))
-
-
-class TestSubaruGen1TorqueIcbmStopAndGoSafety(TestSubaruGen1TorqueIcbmSafety):
-  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO
-
-  TX_MSGS = lkas_tx_msgs(SUBARU_MAIN_BUS) + [[SubaruMsg.Throttle, SUBARU_CAM_BUS], [SubaruMsg.Brake_Pedal, SUBARU_CAM_BUS]]
-  RELAY_MALFUNCTION_ADDRS = {**TestSubaruGen1TorqueIcbmSafety.RELAY_MALFUNCTION_ADDRS,
-                             SUBARU_CAM_BUS: (SubaruMsg.Throttle, SubaruMsg.Brake_Pedal)}
-  FWD_BLACKLISTED_ADDRS = {**TestSubaruGen1TorqueIcbmSafety.FWD_BLACKLISTED_ADDRS,
-                           SUBARU_MAIN_BUS: [SubaruMsg.Throttle, SubaruMsg.Brake_Pedal]}
-
-
 class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.LongitudinalGasBrakeSafetyTest):
   SAFETY_PARAM = SubaruSafetyFlags.LONG
 
@@ -624,21 +534,24 @@ class TestSubaruGen1TorqueLongitudinalSafety(TestSubaruTorqueSafetyBase, common.
 
 
 class TestSubaruGen1TorqueLongitudinalMutualExclusionSafety(TestSubaruGen1TorqueLongitudinalSafety):
-  # Even if ICBM/Stop-and-Go/Hybrid SP flags are passed alongside LONG, Panda forces longitudinal-only mode
-  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.STOP_AND_GO | SubaruSafetyFlagsSP.HYBRID_LONG
+  # Even if Stop-and-Go SP flag is passed alongside LONG, Panda forces longitudinal-only mode
+  _safety_param_sp = SubaruSafetyFlagsSP.STOP_AND_GO
 
 
-class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafety):
-  # Hybrid mode: SAFETY_PARAM=0 (not LONG) with SP flag HYBRID_LONG (+ ICBM)
-  SAFETY_PARAM = 0
-  _safety_param_sp = SubaruSafetyFlagsSP.ICBM | SubaruSafetyFlagsSP.HYBRID_LONG
+class TestSubaruGen1TorqueLiveLongSwitchSafety(TestSubaruGen1TorqueLongitudinalSafety):
+  # Live mode switch: LONG + LIVE_LONG_SWITCH enables both full Alpha Long AND verbatim Bus 2 EyeSight ACC passthrough
+  SAFETY_PARAM = SubaruSafetyFlags.LONG
+  _safety_param_sp = SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
 
-  def test_hybrid_eyesight_passthrough_and_icbm_buttons(self):
+  def test_live_long_switch_eyesight_verbatim_passthrough(self):
     # Cruise engaged on PCM so non-AEB EyeSight ACC braking (Cruise_Brake_Active=1) is normal ACC, not pre-charge AEB
     self.assertTrue(self._rx(self._pcm_status_msg(True)))
-    es_dist = self.packer.make_can_msg_safety("ES_Distance", SUBARU_CAM_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 0, "Cruise_Resume": 0})
-    es_brk = self.packer.make_can_msg_safety("ES_Brake", SUBARU_CAM_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})
-    es_st = self.packer.make_can_msg_safety("ES_Status", SUBARU_CAM_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})
+    es_dist = self.packer.make_can_msg_safety("ES_Distance", SUBARU_CAM_BUS,
+                                              {"Cruise_Throttle": 4200, "Signal2": 1, "Cruise_Set": 0, "Cruise_Resume": 0})
+    es_brk = self.packer.make_can_msg_safety("ES_Brake", SUBARU_CAM_BUS,
+                                             {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})
+    es_st = self.packer.make_can_msg_safety("ES_Status", SUBARU_CAM_BUS,
+                                            {"Cruise_RPM": 2400, "Cruise_Hold": 1})
 
     # Receive live Bus 2 EyeSight frames
     self.assertTrue(self._rx(es_dist))
@@ -647,32 +560,23 @@ class TestSubaruGen1TorqueHybridLongSafety(TestSubaruGen1TorqueLongitudinalSafet
 
     # Verbatim EyeSight passthrough allowed even when controls_allowed=False and above openpilot low-speed limits
     self.safety.set_controls_allowed(False)
-    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200})))
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Signal2": 1})))
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
 
-    # Forged non-matching values above limits or when disallowed must still be blocked
-    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4201})))
+    # Forged non-matching values or forged button presses (no ICBM) must be blocked
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4201, "Signal2": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Signal2": 1, "Cruise_Resume": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 951, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2401, "Cruise_Hold": 1})))
 
-    # ICBM Resume button edit on Bus 2 ES_Distance allowed when controls_allowed=True
-    self.safety.set_controls_allowed(True)
-    self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Resume": 1})))
-    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Cruise_Set": 1, "Cruise_Resume": 1})))
-
-    # After 250 ms without fresh Bus 2 RX, all three Hybrid passthrough rings expire and block stale replay
+    # After 250 ms without fresh Bus 2 RX, all three passthrough rings expire and block stale replay
     self.safety.set_timer(260000)
     self.safety.set_controls_allowed(False)
-    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Signal2": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
-
-
-class TestSubaruGen1TorqueLiveLongSwitchSafety(TestSubaruGen1TorqueHybridLongSafety):
-  # Live mode switch: LONG + LIVE_LONG_SWITCH enables both full Alpha Long AND verbatim Bus 2 EyeSight/ICBM passthrough
-  SAFETY_PARAM = SubaruSafetyFlags.LONG
-  _safety_param_sp = SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
 
 
 class TestSubaruGen2TorqueSafetyBase(TestSubaruTorqueSafetyBase):

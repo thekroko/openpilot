@@ -7,7 +7,9 @@
 
 This document summarizes the **CAN, controller, MADS, and Panda safety changes** in `subpilot` required to:
 1. Run **openpilot Alpha Longitudinal** on Subaru Global Gen 1 **while preserving factory EyeSight Pre-Collision Braking (AEB)**, and
-2. Eliminate **Subaru `LKAS Fault` / `Cruise Fault` watchdogs** and related CAN safety edge cases across MADS, ICBM, Hybrid, and Alpha Longitudinal modes.
+2. Eliminate **Subaru `LKAS Fault` / `Cruise Fault` watchdogs** and related CAN safety edge cases across MADS, Alpha Longitudinal, and Live Mode Switch (`ACC` ↔ `ALPHA`).
+
+*(The former ICBM and Hybrid Stop-Sign `ICBM+S` implementations were retired to minimize the diff vs. `sunnypilot/staging`; their full design and archival commit reference live in [`ICBM.md`](ICBM.md).)*
 
 ---
 
@@ -96,15 +98,8 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
   - `opendbc_repo/opendbc/safety/modes/subaru.h` (`L113–L116`, commit `d6dba71`): Explicitly set `safety.mads_button_press = (lkas_hud >= 1) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED`.
   - `openpilot/sunnypilot/mads/mads.py` (`L202`, commits `a252d62`, `2918f22`, `99745ef`): Reduced `lateral_mismatch_counter` threshold from `200` to **`18` (180 ms at 100 Hz)** — safely above the 10 Hz `pandaStates` polling period (100 ms) so normal transitions don't false-trip, yet safely below the ~270 ms Subaru EPS permanent fault timeout. Kept without an `else:` reset so flapping mismatches still trip.
 
-### 2.2 ICBM Immediate `Cruise Fault` on Global Gen 1 (`0x221 ES_Distance` Relay & Button Sync)
-- **Symptom:** Turning on ICBM immediately triggered `Cruise Fault` / EyeSight error.
-- **Root Cause:**
-  1. Panda `subaru.h` lacked an ICBM TX/RX config with `check_relay = true` on `0x221 ES_Distance` (Bus 0) and Bus 2 `0x221` buffering, so openpilot's `0x221` collided with forwarded EyeSight `0x221` frames on Bus 0.
-  2. `icbm_enabled` was evaluated before `setup_interfaces()` initialized `CP_SP` (`9fbda1e`).
-  3. Manual `RES`/`SET` presses drifted out of sync with ECM set speed because of Subaru's native 1 mph / 5 mph short vs. long press increments and imperial `v_cruise_min` rounding (`f855bca`).
-- **Fixes:**
-  - `opendbc_repo/opendbc/safety/modes/subaru.h` (`L55–L56`, `L76–L77`, `L118–L128`, `L257–L290`): Added `SUBARU_ICBM_TX_MSGS` (`check_relay = true`), 2-slot 250 ms Bus 2 `0x221` ring buffer, and strict TX verification allowing only verbatim Bus 2 passthrough or valid single-bit `Cruise_Set` / `Cruise_Resume` injection when `controls_allowed` (blocking simultaneous `SET+RES`).
-  - `opendbc_repo/opendbc/sunnypilot/car/subaru/icbm.py` + `openpilot/sunnypilot/selfdrive/car/cruise_ext.py`: Dynamic `icbm_enabled` check, pulse controller for Subaru `0x221`, and ECM set-speed sync.
+### 2.2 ICBM & Hybrid Stop-Sign Notes *(Archived)*
+- Subaru Global Gen 1 ICBM (`0x221` button relay) and Hybrid Stop-Sign (`ICBM+S`) were retired from `subpilot` once `ACC` + `Alpha Longitudinal` stabilized. See [`ICBM.md`](ICBM.md) for the full design notes, `Cruise Fault` root-cause analysis, and exact archival commit (`a18d4f8`).
 
 ### 2.3 Onroad Calibration Reset Triggering `LKAS Fault`
 - **Commit:** `6cc881d`
@@ -112,13 +107,13 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
 - **Root Cause:** Triggering a full onroad process restart while the engine is running pauses `0x122 ES_LKAS` TX for >270 ms → permanent Subaru EPS `LKAS Fault`.
 - **Fix:** Resetting calibration while onroad restarts only `locationd` and `calibrationd` without interrupting `card` / `controlsd` CAN output.
 
-### 2.4 Preventing Unsafe Commands & Spurious Faults in Alpha / Hybrid Longitudinal
-- **Zeroing `Cruise_EPB` (`4dc0dac`, `c0d158e`):** `create_es_distance()` explicitly zeroes `Cruise_EPB = 0` (alongside `Cruise_Soft_Disable = 0` and `Cruise_Fault = 0`) during openpilot longitudinal control, and Panda enforces `epb_violation = cruise_epb && safety.vehicle_moving` (`subaru.h:234`) so the electric parking brake can never be commanded while moving.
-- **Blocking Forged `Cruise_Set` / `Cruise_Resume` in Alpha Long (`2918f22`):** `subaru_tx_hook` (`L243–L254`) forbids openpilot from fabricating `Cruise_Set`/`Cruise_Resume` bits under `valid_long`; they may only be echoed when matching a fresh (`≤ 250 ms`) Bus 2 driver button press.
-- **250 ms RX Freshness Everywhere (`2918f22`):** Every Bus 2 / Bus 0 ring buffer (`ES_Distance`, `ES_Brake`, `ES_Status`, `Brake_Status`) enforces `SUBARU_RX_RING_MAX_AGE_US = 250000U` so stale frames can never pass verbatim checks after a bus dropout.
-- **Strict Gen 2 Isolation (`2918f22`):** `subaru_init` (`L435–L449`) forces `subaru_longitudinal`, `subaru_icbm`, and `subaru_hybrid_long` off whenever `SUBARU_PARAM_GEN2` is set, preventing Gen 1 Bus 0/2 proxy rules from affecting Gen 2 cars.
-- **Non-Critical EyeSight Fault Classification (`carstate.py:80–84`):** When `openpilotLongitudinalControl` is active, Bus 2 `ES_Distance.Cruise_Fault` maps to `carFaultedNonCritical` (and lights `PCB_Off`) rather than hard-disengaging openpilot via `accFaulted`.
-- **Standstill Flag Handling (`carstate.py:168`):** Suppresses stock EyeSight `ES_DashStatus.Cruise_State == 3` standstill reporting during Alpha and Hybrid longitudinal modes so openpilot manages standstill hold cleanly via `ES_Status.Cruise_Hold` and `ASCENT_STANDSTILL_MIN_BRAKE`.
+### 2.4 Preventing Unsafe Commands & Spurious Faults in Alpha Longitudinal
+- **Zeroing `Cruise_EPB` (`4dc0dac`, `c0d158e`):** `create_es_distance()` explicitly zeroes `Cruise_EPB = 0` (alongside `Cruise_Soft_Disable = 0` and `Cruise_Fault = 0`) during openpilot longitudinal control, and Panda enforces `epb_violation = cruise_epb && safety.vehicle_moving` (`subaru.h`) so the electric parking brake can never be commanded while moving.
+- **Blocking Forged `Cruise_Set` / `Cruise_Resume` in Alpha Long (`2918f22`):** `subaru_tx_hook` forbids openpilot from fabricating `Cruise_Set`/`Cruise_Resume` bits under `valid_long`; they may only be echoed when matching a fresh (`≤ 250 ms`) Bus 2 driver button press.
+- **250 ms RX Freshness Everywhere (`2918f22`):** Every Bus 2 / Bus 0 ring buffer (`ES_Distance`, `ES_Brake`, `ES_Status`, `Brake_Status`, `Brake_Pressure_L_R`, `Throttle`) enforces `SUBARU_RX_RING_MAX_AGE_US = 250000U` so stale frames can never pass verbatim checks after a bus dropout.
+- **Strict Gen 2 Isolation (`2918f22`):** `subaru_init` forces `subaru_longitudinal` and `subaru_live_long_switch` off whenever `SUBARU_PARAM_GEN2` is set, preventing Gen 1 Bus 0/2 proxy rules from affecting Gen 2 cars.
+- **Non-Critical EyeSight Fault Classification (`carstate.py`):** When `openpilotLongitudinalControl` is active, Bus 2 `ES_Distance.Cruise_Fault` maps to `carFaultedNonCritical` (and lights `PCB_Off`) rather than hard-disengaging openpilot via `accFaulted`.
+- **Standstill Flag Handling (`carstate.py`):** Suppresses stock EyeSight `ES_DashStatus.Cruise_State == 3` standstill reporting during Alpha longitudinal mode so openpilot manages standstill hold cleanly via `ES_Status.Cruise_Hold` and `ASCENT_STANDSTILL_MIN_BRAKE`.
 
 ---
 
@@ -137,7 +132,7 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
 | `ES_Brake.Cruise_Brake_Lights` / `ES_Status.Brake_Lights` / `ES_DashStatus.Brake_Lights` | `0x220` / `0x222` / `0x321` | `1` when `Brake_Pressure ≥ 70` (or live AEB) | Syncs exterior brake lamps and dash cluster car graphic. |
 | `Throttle.Throttle_Cruise` (ECM → EyeSight echo) | `0x40` (100 Hz) | `0..70` mapped from `ES_Distance.Cruise_Throttle` (`808..3900`) | See `ASCENT_THROTTLE_ECHO_BP/V` below; needed on Bus 2 so EyeSight's ECM feedback monitor stays fault-free. |
 
-### 3.2 Calibrated 2020 Ascent Lookup Tables (`values.py` & `hybrid_long.py`)
+### 3.2 Calibrated 2020 Ascent Lookup Tables (`values.py` & `ascent_long.py`)
 
 **Flat-road steady cruise hold (zero net acceleration):**
 
@@ -175,10 +170,9 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
 | Area | Details | Key Files |
 |---|---|---|
 | **Speed-Dependent Panda Safety Limits** | `Cruise_Throttle` max `3600` (`≤ 15 m/s`) ramping linearly to `5000` (`≥ 30 m/s`), `min_gas = 808` (engine brake), `inactive_gas = 1818`, `max_brake = 800`, `max_transmission_rpm = 3600`. | `opendbc_repo/opendbc/safety/modes/subaru.h` |
-| **Empirically Calibrated Ascent Maps + Pitch Feedforward** | Tables above (`±0.05 m/s²` across >8,000 grade-compensated samples) + filtered road-pitch gravity feedforward (`sin(pitch) * g`, `±1.5 m/s²`, downhill-only during stopping). | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
+| **Empirically Calibrated Ascent Maps + Pitch Feedforward** | Tables above (`±0.05 m/s²` across >8,000 grade-compensated samples) + filtered road-pitch gravity feedforward (`sin(pitch) * g`, `±1.5 m/s²`, downhill-only during stopping). | `opendbc_repo/opendbc/car/subaru/values.py`, `opendbc_repo/opendbc/sunnypilot/car/subaru/ascent_long.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
 | **Cluster UX & Beep Polish** | Green cluster lane lines (`LKAS_*_Line_Enable`/`Visible=2`), green/white LKAS & ACC standby icons, standstill `HOLD` (`Cruise_State=1`), cluster car brake-light sync (auto + manual pedal), cluster FCW flash (`LKAS_Alert=2`), spurious beep filters (`26`, standstill `24`), and 1.0 s `Car_Follow` hold. | `opendbc_repo/opendbc/car/subaru/subarucan.py`, `opendbc_repo/opendbc/car/subaru/carcontroller.py` |
-| **Hybrid Stop-Sign ICBM (`ICBM+S`)** | Runs verbatim EyeSight ACC + ICBM + AEB normally, temporarily overrides longitudinal for residential stop signs/red lights (`≤ 37 mph`, no lead), then bumplessly blends back to EyeSight with PID integrator reset in `PASSTHROUGH`. | `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py` |
-| **Gated On-Road Live Mode Switch** | Opt-in offroad toggle (`live long switch`, `SubaruSafetyFlagsSP.LIVE_LONG_SWITCH = 8`) enabling a bottom-right driving HUD pill (`ALPHA` orange / `ICBM` yellow / `ACC` green) to switch mid-drive once ACC is disengaged, with confirmation chime and PID integrator reset. | `opendbc_repo/opendbc/safety/modes/subaru.h`, `opendbc_repo/opendbc/car/subaru/carcontroller.py`, `openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py` |
+| **Gated On-Road Live Mode Switch** | Opt-in offroad toggle (`live long switch`, `SubaruSafetyFlagsSP.LIVE_LONG_SWITCH = 8`) enabling a bottom-right driving HUD pill (`ALPHA` orange / `ACC` green) to switch mid-drive once ACC is disengaged (verbatim Bus 2 EyeSight passthrough in `ACC`), with confirmation chime and PID integrator reset. | `opendbc_repo/opendbc/safety/modes/subaru.h`, `opendbc_repo/opendbc/car/subaru/carcontroller.py`, `openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py` |
 | **Cruise Distance Bar Sync** | Maps steering-wheel `ES_DashStatus.Cruise_Distance` (`1→Aggressive`, `2→Standard`, `3/4→Relaxed`) directly to `LongitudinalPersonality` in Alpha Long. | `opendbc_repo/opendbc/car/subaru/carstate.py`, `openpilot/selfdrive/car/card.py`, `openpilot/selfdrive/selfdrived/selfdrived.py` |
 | **Automated Panda Firmware & Safety CI** | GitHub Actions compiles `libsafety` with UBSan, runs all Subaru safety + controller unit tests, and signs/commits `panda/board/obj/panda_h7.bin.signed`. | `.github/workflows/build_panda.yml` |
 
@@ -186,18 +180,15 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
 
 ## 4. Key Files & Test Suites
 
-- **Panda Safety (C):** `opendbc_repo/opendbc/safety/modes/subaru.h`, `subaru_common.h`, `declarations.h`
+- **Panda Safety (C):** `opendbc_repo/opendbc/safety/modes/subaru.h`, `declarations.h`
 - **Subaru Car Interface & Controllers:**
   - `opendbc_repo/opendbc/car/subaru/interface.py`
   - `opendbc_repo/opendbc/car/subaru/carstate.py`
   - `opendbc_repo/opendbc/car/subaru/carcontroller.py`
   - `opendbc_repo/opendbc/car/subaru/subarucan.py`
   - `opendbc_repo/opendbc/car/subaru/values.py`
-  - `opendbc_repo/opendbc/sunnypilot/car/subaru/icbm.py`
-  - `opendbc_repo/opendbc/sunnypilot/car/subaru/hybrid_long.py`
+  - `opendbc_repo/opendbc/sunnypilot/car/subaru/ascent_long.py`
 - **MADS Timeout Fix:** `openpilot/sunnypilot/mads/mads.py`
 - **Automated Test Suites:**
-  - `opendbc_repo/opendbc/safety/tests/test_subaru.py` (Panda C safety: AEB passthrough, stale RX rejection, `0x13c` mirror bitmask, `Cruise_EPB`, MADS button reset, ICBM, Hybrid, Gen 2 isolation)
-  - `opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py` (Ascent maps, AEB passthrough, EyeSight Lead-Brake Guard, Cruise Distance bar sync)
-  - `opendbc_repo/opendbc/car/subaru/tests/test_hybrid_long.py` (Hybrid state machine & bumpless handback)
-  - `opendbc_repo/opendbc/car/subaru/tests/test_icbm.py` (Global Gen 1 ICBM pulse controller & ECM sync)
+  - `opendbc_repo/opendbc/safety/tests/test_subaru.py` (Panda C safety: AEB passthrough, stale RX rejection, `0x13c`/`0x138`/`0x40` mirror checks, `Cruise_EPB`, `Signal2=1`, MADS button reset, Live Long Switch verbatim passthrough, Gen 2 isolation)
+  - `opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py` (Ascent maps, AEB passthrough, EyeSight Lead-Brake Guard, Live Long Switch `ALPHA` ↔ `ACC`, Cruise Distance bar sync)

@@ -640,33 +640,6 @@
               ]
             },
             {
-              "key": "SubaruHybridStopSign",
-              "widget": "toggle",
-              "needs_onroad_cycle": true,
-              "title": "Hybrid Stop-Sign Override (ICBM)",
-              "description": "Keep stock EyeSight ACC, ICBM, and factory AEB during normal driving, and temporarily override braking and throttle only for residential stop signs and red lights (with bumpless handback to EyeSight). Mutually exclusive with Alpha Longitudinal.",
-              "visibility": [
-                {
-                  "type": "capability",
-                  "field": "icbm_available",
-                  "equals": true
-                }
-              ],
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                },
-                {
-                  "type": "not",
-                  "condition": {
-                    "type": "capability",
-                    "field": "has_longitudinal_control",
-                    "equals": true
-                  }
-                }
-              ]
-            },
-            {
               "key": "SubaruEyeSightBrakeGuard",
               "widget": "toggle",
               "needs_onroad_cycle": true,

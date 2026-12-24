@@ -192,8 +192,6 @@ class DeveloperLayoutMici(NavScroller):
 
   def _on_alpha_long_enabled(self, state: bool):
     def do_toggle(_state: bool):
-      if _state:
-        ui_state.params.put_bool("IntelligentCruiseButtonManagement", False, block=True)
       ui_state.params.put_bool("AlphaLongitudinalEnabled", _state, block=True)
       restart_needed_callback()
       self._update_toggles()

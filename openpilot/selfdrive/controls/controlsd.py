@@ -59,12 +59,6 @@ class Controls(ControlsExt):
     self.calibrated_pose: Pose | None = None
 
     self.LoC = LongControl(self.CP, self.CP_SP)
-    self._subaru_hybrid_long = bool(
-      self.CP.brand == "subaru"
-      and not self.CP.openpilotLongitudinalControl
-      and not self.CP_SP.pcmCruiseSpeed
-      and (self.CP_SP.flags & SubaruFlagsSP.HYBRID_LONG)
-    )
     self._subaru_es_brake_guard = bool(
       self.CP.brand == "subaru"
       and self.CP.openpilotLongitudinalControl
@@ -152,11 +146,10 @@ class Controls(ControlsExt):
       self.LoC.reset()
 
     # Keep longitudinal PID integrator zeroed while EyeSight is holding longitudinal control
-    # (Hybrid PASSTHROUGH, Alpha Longitudinal EyeSight Lead-Brake Guard, or Live Mode Switch ICBM/ACC)
+    # (Alpha Longitudinal EyeSight Lead-Brake Guard or Live Mode Switch ACC)
     car_out_code = int(round(self.sm['carOutput'].actuatorsOutput.speed))
     es_holding_long = (
-      (self._subaru_hybrid_long and car_out_code == 0)
-      or (self._subaru_es_brake_guard and car_out_code == 1)
+      (self._subaru_es_brake_guard and car_out_code == 1)
       or (self._subaru_live_long_switch and car_out_code >= 10)
     )
     if es_holding_long:

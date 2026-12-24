@@ -9,7 +9,7 @@
 
 Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailored for the **2020 Subaru Ascent (Global Gen 1, Comma 4)**. Install URL: `installer.comma.ai/thekroko/subpilot`.
 
-**[View actual diff vs. `sunnypilot/staging`](https://github.com/thekroko/openpilot/compare/sunnypilot:staging...subpilot)** · **[Subaru AEB Passthrough & Fault Fixes (`SUBARU.md`)](SUBARU.md)** *(GitHub's fork banner compares against unbuilt `master`; `subpilot` is based on prebuilt `sunnypilot/staging` snapshots so updates install without on-device compiling).*
+**[View actual diff vs. `sunnypilot/staging`](https://github.com/thekroko/openpilot/compare/sunnypilot:staging...subpilot)** · **[Subaru AEB Passthrough & Fault Fixes (`SUBARU.md`)](SUBARU.md)** · **[Archived ICBM / Hybrid Stop-Sign Notes (`ICBM.md`)](ICBM.md)** *(GitHub's fork banner compares against unbuilt `master`; `subpilot` is based on prebuilt `sunnypilot/staging` snapshots so updates install without on-device compiling).*
 
 ### Summary of Changes vs. `sunnypilot/staging`
 - **Subaru Ascent Alpha Longitudinal + Factory EyeSight AEB** (*Settings → Driving → `long mode` = `Alpha`*):
@@ -17,20 +17,16 @@ Custom fork of `sunnypilot` (`staging` `v2026.003.000`, openpilot `1.0`) tailore
   - Camera-bus-only `0x138 Brake_Pressure_L_R`, `0x13c Brake_Status` (`ES_Brake` + VDC active flag), and `0x40 Throttle` echoes (with standstill hold-release tap) keep Bus 2 EyeSight fault-free during openpilot longitudinal braking/acceleration.
   - Atomic hardware 6-message AEB handoff via Panda `subaru_fwd_hook` (triggered on `AEB_Status`, FCW alerts, or pre-charge braking) preserves zero-latency factory Pre-Collision Braking (and clears `PCB Off` when EyeSight is healthy), plus a configurable **EyeSight Lead-Brake Guard** (*Cruise* / *Driving* toggle) that honors drastic stereo EyeSight ACC lead braking while zeroing openpilot's PID integrator.
   - Steering-wheel Cruise Distance Up/Down bar sync maps Subaru `ES_DashStatus.Cruise_Distance` directly to openpilot `LongitudinalPersonality` (`1 bar → Aggressive`, `2 bars → Standard`, `3–4 bars → Relaxed`), plus green cluster lane lines, green/white standby icons, standstill `HOLD`, and cluster FCW alerts.
-  - Optional gated **On-Road Live Long Switch** (*Settings → Driving → `live long switch`*, offroad toggle) adds a bottom-right driving HUD tap pill cycling `ACC` (green) → `ICBM` (yellow) → `ALPHA` (orange) mid-drive once ACC is disengaged, plus on-device `scc vision` / `scc map` toggles in Driving settings (defaulting ON for ICBM/live-switch, tuned to `~2.5 m/s²` curve lateral accel).
-- **Subaru Global Gen 1 ICBM & Hybrid Stop-Sign Mode**:
-  - Full `0x221` Intelligent Cruise Button Management (ICBM) for stock EyeSight ACC (unlocking SCC-V, SCC-M, and Speed Limit Assist) with ECM button sync for Subaru's native short/long press increments.
-  - Optional gated **Hybrid Stop-Sign ICBM** (`ICBM+S`) mode: runs stock EyeSight ACC + ICBM + AEB for highway/lead driving, temporarily overrides braking/throttle for residential stop signs/red lights with bumpless handback, and displays a top-right `ES`/`OP` HUD pill plus synced cluster brake lights.
-  - Quick-cycle **Subaru Longitudinal Mode** selector (*Settings → Driving → `long mode`*, first entry) to switch cleanly between `None (ACC)`, `ICBM`, `ICBM+S`, and `Alpha`.
+  - Optional gated **On-Road Live Long Switch** (*Settings → Driving → `live long switch`*, offroad toggle) adds a bottom-right driving HUD tap pill switching live between Stock EyeSight `ACC` (green, verbatim Bus 2 passthrough) and `ALPHA` (orange) mid-drive once ACC is disengaged, plus on-device `scc vision` / `scc map` toggles in Driving settings (tuned to `~2.5 m/s²` curve lateral accel).
 - **Subaru Safety, MADS & Calibration Reliability**:
   - Fixed Subaru MADS ↔ Panda lateral state-desync (`LKAS Fault` / `Cruise Fault`) in both Panda `subaru.h` and `mads.py`.
   - Onroad calibration reset restarts only `locationd`/`calibrationd` (avoiding steering CAN watchdog faults while the engine is running).
   - Tuned default Ascent lateral parameters (`steerRatio = 16.5`, `latAccelFactor = 2.65`, `friction = 0.12`).
 - **Comma 4 (`mici`) UI**:
-  - Rebranded on-device title to `subpilot` with a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ icbm+s` / `⚛ icbm` / `⚛ acc`).
+  - Rebranded on-device title to `subpilot` with a bottom-right home-screen longitudinal mode badge (`⚛ alpha` / `⚛ acc`).
   - Added top-center map speed limit sign (with dedicated display toggle on device & sunnylink), top-right live torque calibration progress ring, and Device settings cards for learned torque parameters and mount calibration angles (yaw/pitch/roll).
 - **Automated CI & Panda Firmware**:
-  - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and ICBM/longitudinal/hybrid controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.
+  - GitHub Actions workflow runs Subaru `libsafety` + UBSan safety tests and longitudinal controller tests, and automatically compiles, signs, and commits `panda_h7.bin.signed`.
 
 ---
 

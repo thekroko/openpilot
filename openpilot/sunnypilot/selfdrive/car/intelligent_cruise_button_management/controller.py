@@ -7,7 +7,6 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.cereal import custom
 from opendbc.car.structs import car
 from opendbc.car import structs, apply_hysteresis
-from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import get_minimum_set_speed
@@ -116,7 +115,7 @@ class IntelligentCruiseButtonManagement:
     self.is_ready = ready and not button_pressed
 
   def run(self, CS: car.CarState, CC: car.CarControl, LP_SP: custom.LongitudinalPlanSP, is_metric: bool) -> None:
-    if self.CP_SP.pcmCruiseSpeed and not (self.CP_SP.flags & SubaruFlagsSP.LIVE_LONG_SWITCH):
+    if self.CP_SP.pcmCruiseSpeed:
       return
 
     self.is_metric = is_metric
