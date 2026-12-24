@@ -564,12 +564,15 @@ class TestSubaruGen1TorqueLiveLongSwitchSafety(TestSubaruGen1TorqueLongitudinalS
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 950, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
     self.assertTrue(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2400, "Cruise_Hold": 1})))
 
-    # Forged non-matching values or forged button presses (no ICBM) must be blocked
-    self.safety.set_controls_allowed(True)
+    # Forged non-matching values when controls_allowed=False must be blocked
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4201, "Signal2": 1})))
-    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Signal2": 1, "Cruise_Resume": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Brake", SUBARU_MAIN_BUS, {"Brake_Pressure": 951, "AEB_Status": 0, "Cruise_Brake_Active": 1})))
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Status", SUBARU_MAIN_BUS, {"Cruise_RPM": 2401, "Cruise_Hold": 1})))
+
+    # Forged button presses (no ICBM) must be blocked even when controls_allowed=True
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 4200, "Signal2": 1, "Cruise_Resume": 1})))
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety("ES_Distance", SUBARU_MAIN_BUS, {"Cruise_Throttle": 2000, "Signal2": 1, "Cruise_Resume": 1})))
 
     # After 250 ms without fresh Bus 2 RX, all three passthrough rings expire and block stale replay
     self.safety.set_timer(260000)
