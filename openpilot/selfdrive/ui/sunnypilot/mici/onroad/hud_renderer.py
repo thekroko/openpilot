@@ -44,7 +44,7 @@ SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
 SLOWDOWN_PILL_H = 38
 SLOWDOWN_PILL_PAD_X = 12
 SLOWDOWN_PILL_GAP = 8
-SLOWDOWN_PILL_ROUNDNESS = 0.12  # ~2.3 px corner radius on 38 px height
+SLOWDOWN_PILL_ROUNDNESS = 0.26  # ~5 px corner radius on 38 px height
 SLOWDOWN_BG_RGB = (26, 28, 32)
 SLOWDOWN_BG_ALPHA = 225  # dark gray, very lightly transparent (~12% see-through)
 SLOWDOWN_ICON_W = 24
@@ -61,6 +61,7 @@ ES_GUARD_PILL_H = 24
 
 LIVE_PILL_W = 94
 LIVE_PILL_H = 38
+LIVE_PILL_ROUNDNESS = 0.26  # ~5 px corner radius on 38 px height
 LIVE_PILL_MARGIN_X = 52  # clear of ConfidenceBall column (rect.width - 48..rect.width - 4)
 LIVE_PILL_MARGIN_Y = 12
 LIVE_PILL_FONT_SIZE = 22
@@ -428,8 +429,8 @@ class HudRendererSP(HudRenderer):
       txt_color = fg
       display_label = label
 
-    rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
-    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 2.5 if pending else 2.0, border)
+    rl.draw_rectangle_rounded(pill, LIVE_PILL_ROUNDNESS, 8, bg)
+    rl.draw_rectangle_rounded_lines_ex(pill, LIVE_PILL_ROUNDNESS, 8, 2.5 if pending else 2.0, border)
     _draw_text_centered(self._font_bold, display_label, LIVE_PILL_FONT_SIZE, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
 
   def _render(self, rect: rl.Rectangle) -> None:
