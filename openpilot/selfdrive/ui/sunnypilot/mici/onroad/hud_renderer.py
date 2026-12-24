@@ -33,6 +33,7 @@ PlanSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
 TORQUE_ICON_SIZE = 20
 TORQUE_RING_RADIUS = 16.0
 TORQUE_RING_THICKNESS = 2.5
+TORQUE_BAR_BOTTOM_PAD = 44  # lift curved steering torque bar cleanly above bottom banner & ALPHA/ACC pill
 
 SPEED_LIMIT_W = 68
 SPEED_LIMIT_H = 76
@@ -434,7 +435,11 @@ class HudRendererSP(HudRenderer):
     _draw_text_centered(self._font_bold, display_label, LIVE_PILL_FONT_SIZE, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
 
   def _render(self, rect: rl.Rectangle) -> None:
-    super()._render(rect)
+    torque_rect = rl.Rectangle(rect.x, rect.y, rect.width, max(0.0, rect.height - TORQUE_BAR_BOTTOM_PAD))
+    self._torque_bar.render(torque_rect)
+    if self.is_cruise_set:
+      self._draw_set_speed(rect)
+    self._draw_model_source(rect)
     self.blind_spot_indicators.render(rect)
     slowdown_x = self._draw_speed_limit(rect)
     self._draw_bottom_banner(rect, slowdown_x)

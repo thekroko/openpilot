@@ -270,7 +270,7 @@ class AugmentedRoadView(CameraView):
     self._model_renderer.render(self._content_rect)
     if self._gap_line is not None:
       gap_area = rl.Rectangle(self._content_rect.x, self._content_rect.y,
-                              self._content_rect.width, max(0.0, self._content_rect.height - 64))
+                              self._content_rect.width, max(0.0, self._content_rect.height - 82))
       self._gap_line.draw(self._model_renderer, self._content_rect, gap_area, alert_to_render is None)
 
     # Fade out bottom of overlays for looks
