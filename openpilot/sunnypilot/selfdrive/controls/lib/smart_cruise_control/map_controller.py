@@ -28,6 +28,7 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
+MAP_CURVE_SPEED_SCALE = 1.12  # ~sqrt(2.5 / 2.0): scales mapd's ~2.0 m/s^2 target speeds to ~2.5 m/s^2
 
 
 def velocities_from_param(param: str, params: Params):
@@ -139,7 +140,7 @@ class SmartCruiseControlMap:
       target_velocity = forward_points[i]
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
-      tv = target_velocity["velocity"]
+      tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
       if tv > self.v_ego:
         continue
 
@@ -191,7 +192,7 @@ class SmartCruiseControlMap:
         target_velocity = forward_points[i]
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
-        tv = target_velocity["velocity"]
+        tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
         if tv > self.v_ego:
           continue
 
