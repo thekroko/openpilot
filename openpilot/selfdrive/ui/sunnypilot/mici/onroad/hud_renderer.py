@@ -44,6 +44,9 @@ SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
 SLOWDOWN_PILL_H = 38
 SLOWDOWN_PILL_PAD_X = 12
 SLOWDOWN_PILL_GAP = 8
+SLOWDOWN_PILL_ROUNDNESS = 0.12  # ~2.3 px corner radius on 38 px height
+SLOWDOWN_BG_RGB = (26, 28, 32)
+SLOWDOWN_BG_ALPHA = 225  # dark gray, very lightly transparent (~12% see-through)
 SLOWDOWN_ICON_W = 24
 SLOWDOWN_ICON_GAP = 7
 SLOWDOWN_FONT_SIZE = 20
@@ -305,10 +308,10 @@ class HudRendererSP(HudRenderer):
       pill_x = left_bound + (avail_w - pill_w) / 2
       pill = rl.Rectangle(pill_x, y, pill_w, SLOWDOWN_PILL_H)
 
-      bg = rl.Color(12, 12, 16, int(215 * slow_alpha))
+      bg = rl.Color(*SLOWDOWN_BG_RGB, int(SLOWDOWN_BG_ALPHA * slow_alpha))
       border = rgb_color(SLOWDOWN_AMBER, 0.85 * slow_alpha) if self._slowdown_last_why == Why.CURVE else rl.Color(255, 255, 255, int(190 * slow_alpha))
-      rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
-      rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.8, border)
+      rl.draw_rectangle_rounded(pill, SLOWDOWN_PILL_ROUNDNESS, 6, bg)
+      rl.draw_rectangle_rounded_lines_ex(pill, SLOWDOWN_PILL_ROUNDNESS, 6, 1.8, border)
 
       icon_x = pill_x + SLOWDOWN_PILL_PAD_X
       if self._slowdown_last_why == Why.CURVE:
@@ -340,8 +343,8 @@ class HudRendererSP(HudRenderer):
       pill_x = left_bound + (avail_w - pill_w) / 2
       pill = rl.Rectangle(pill_x, y, pill_w, SLOWDOWN_PILL_H)
 
-      rl.draw_rectangle_rounded(pill, 0.45, 8, rl.Color(12, 12, 16, int(195 * road_alpha)))
-      rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.4, rl.Color(255, 255, 255, int(75 * road_alpha)))
+      rl.draw_rectangle_rounded(pill, SLOWDOWN_PILL_ROUNDNESS, 6, rl.Color(*SLOWDOWN_BG_RGB, int(SLOWDOWN_BG_ALPHA * road_alpha)))
+      rl.draw_rectangle_rounded_lines_ex(pill, SLOWDOWN_PILL_ROUNDNESS, 6, 1.4, rl.Color(255, 255, 255, int(90 * road_alpha)))
       rl.draw_text_ex(self._font_semi_bold, road_text,
                       rl.Vector2(pill_x + (pill_w - text_sz.x) / 2, mid_y - text_sz.y / 2),
                       road_size, 0, rl.Color(255, 255, 255, int(230 * road_alpha)))
