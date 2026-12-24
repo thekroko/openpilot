@@ -37,16 +37,18 @@ TORQUE_RING_THICKNESS = 2.5
 SPEED_LIMIT_W = 68
 SPEED_LIMIT_H = 76
 SPEED_LIMIT_MARGIN_X = 14
-SPEED_LIMIT_MARGIN_Y = 8
+SPEED_LIMIT_MARGIN_Y = 10
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
 SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
 
 SLOWDOWN_PILL_H = 38
 SLOWDOWN_PILL_PAD_X = 12
-SLOWDOWN_PILL_GAP = 10
+SLOWDOWN_PILL_GAP = 8
 SLOWDOWN_ICON_W = 24
 SLOWDOWN_ICON_GAP = 7
 SLOWDOWN_FONT_SIZE = 20
+ROAD_NAME_FONTS = (20, 18, 16)
+ROAD_NAME_HOLD_S = 5.0
 SLOWDOWN_AMBER = (255, 176, 46)
 SLOWDOWN_PAPER = (246, 246, 242)
 SLOWDOWN_INK = (16, 16, 18)
@@ -93,6 +95,9 @@ class HudRendererSP(HudRenderer):
     self._slowdown_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
     self._slowdown_last_why: Why | None = None
     self._slowdown_last_text: str = ""
+    self._road_name: str = ""
+    self._road_name_last_t: float = float("-inf")
+    self._road_name_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
 
     self._es_guard_badge_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
     self._es_guard_active: bool = False
@@ -126,13 +131,22 @@ class HudRendererSP(HudRenderer):
         self._speed_limit_final = resolver.speedLimitFinal * speed_conv
         self._speed_limit_valid = True
         has_limit = round(self._speed_limit) > 0
-    if not has_limit and ui_state.received_since_started("liveMapDataSP"):
+    if ui_state.received_since_started("liveMapDataSP"):
       lmd = ui_state.sm["liveMapDataSP"]
-      if lmd.speedLimitValid and lmd.speedLimit > 0:
+      if not has_limit and lmd.speedLimitValid and lmd.speedLimit > 0:
         self._speed_limit = lmd.speedLimit * speed_conv
         self._speed_limit_final = self._speed_limit
         self._speed_limit_valid = True
         has_limit = round(self._speed_limit) > 0
+      rn = str(lmd.roadName).strip()
+      now_t = rl.get_time()
+      if rn:
+        self._road_name = rn
+        self._road_name_last_t = now_t
+      elif (now_t - self._road_name_last_t) > ROAD_NAME_HOLD_S:
+        self._road_name = ""
+    else:
+      self._road_name = ""
     self._has_speed_limit = has_limit
 
     cp = ui_state.CP
@@ -237,8 +251,31 @@ class HudRendererSP(HudRenderer):
       _draw_text_centered(self._font_bold, limit_str, font_size, cx, y + 52, txt_color)
       return x + SPEED_LIMIT_W + SLOWDOWN_PILL_GAP
 
-  def _draw_slowdown_pill(self, rect: rl.Rectangle, left_x: float) -> None:
-    """Draw frosted bottom pill explaining curve (SCC-V/M) or speed-limit (SLA) slowdowns."""
+  def _fit_road_name(self, name: str, max_text_w: float) -> tuple[str, int] | None:
+    """Choose the largest readable font that fits, truncating with '...' if still too wide."""
+    if max_text_w < 32 or not name:
+      return None
+    for size in ROAD_NAME_FONTS:
+      if measure_text_cached(self._font_semi_bold, name, size).x <= max_text_w:
+        return name, size
+    size = ROAD_NAME_FONTS[-1]
+    trimmed = name
+    while trimmed and measure_text_cached(self._font_semi_bold, trimmed.rstrip() + "...", size).x > max_text_w:
+      trimmed = trimmed[:-1]
+    trimmed = trimmed.rstrip()
+    return (trimmed + "...", size) if trimmed else None
+
+  def _draw_bottom_banner(self, rect: rl.Rectangle, left_bound: float) -> None:
+    """Draw centered bottom pill: slowdown reason (Curve ahead / New limit) takes priority over road name."""
+    right_bound = (
+      rect.x + rect.width - LIVE_PILL_MARGIN_X - LIVE_PILL_W - SLOWDOWN_PILL_GAP
+      if self._live_long_switch_active
+      else rect.x + rect.width - LIVE_PILL_MARGIN_X
+    )
+    avail_w = right_bound - left_bound
+    if avail_w < 64:
+      return
+
     why = self._slowdown.why if self._can_draw_top_icons else None
     if why == Why.CURVE:
       self._slowdown_last_why = why
@@ -247,48 +284,67 @@ class HudRendererSP(HudRenderer):
       self._slowdown_last_why = why
       self._slowdown_last_text = tr("New limit {n}").format(n=round(self._speed_limit))
 
-    alpha = self._slowdown_alpha_filter.update(1.0 if (why is not None and self._slowdown_last_text) else 0.0)
-    if alpha < 1e-2 or self._slowdown_last_why is None or not self._slowdown_last_text:
-      return
-
-    text_sz = measure_text_cached(self._font_semi_bold, self._slowdown_last_text, SLOWDOWN_FONT_SIZE)
-    pill_w = SLOWDOWN_PILL_PAD_X * 2 + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP + text_sz.x
-    # Keep clear of bottom-right live switch pill (or ConfidenceBall column)
-    right_bound = (
-      rect.x + rect.width - LIVE_PILL_MARGIN_X - LIVE_PILL_W - 8
-      if self._live_long_switch_active
-      else rect.x + rect.width - LIVE_PILL_MARGIN_X
-    )
-    if left_x + pill_w > right_bound:
-      return
+    show_slow = why is not None and bool(self._slowdown_last_text)
+    slow_alpha = self._slowdown_alpha_filter.update(1.0 if show_slow else 0.0)
+    show_road = self._can_draw_top_icons and bool(self._road_name) and not show_slow and slow_alpha < 0.05
+    road_alpha = self._road_name_alpha_filter.update(1.0 if show_road else 0.0)
 
     y = rect.y + rect.height - SLOWDOWN_PILL_H - LIVE_PILL_MARGIN_Y
     mid_y = y + SLOWDOWN_PILL_H / 2
-    pill = rl.Rectangle(left_x, y, pill_w, SLOWDOWN_PILL_H)
 
-    bg = rl.Color(12, 12, 16, int(215 * alpha))
-    border = rgb_color(SLOWDOWN_AMBER, 0.85 * alpha) if self._slowdown_last_why == Why.CURVE else rl.Color(255, 255, 255, int(190 * alpha))
-    rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
-    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.8, border)
+    if slow_alpha >= 1e-2 and self._slowdown_last_why is not None and self._slowdown_last_text:
+      font_size = SLOWDOWN_FONT_SIZE
+      text_sz = measure_text_cached(self._font_semi_bold, self._slowdown_last_text, font_size)
+      pill_w = SLOWDOWN_PILL_PAD_X * 2 + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP + text_sz.x
+      if pill_w > avail_w:
+        font_size = 17
+        text_sz = measure_text_cached(self._font_semi_bold, self._slowdown_last_text, font_size)
+        pill_w = SLOWDOWN_PILL_PAD_X * 2 + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP + text_sz.x
+      if pill_w > avail_w:
+        return
+      pill_x = left_bound + (avail_w - pill_w) / 2
+      pill = rl.Rectangle(pill_x, y, pill_w, SLOWDOWN_PILL_H)
 
-    icon_x = left_x + SLOWDOWN_PILL_PAD_X
-    if self._slowdown_last_why == Why.CURVE:
-      amber = rgb_color(SLOWDOWN_AMBER, alpha)
-      pts = [rl.Vector2(icon_x + 5, mid_y + 10), rl.Vector2(icon_x + 5, mid_y + 3)]
-      pts += [rl.Vector2(icon_x + 14 - 9 * math.cos(a), mid_y + 3 - 9 * math.sin(a)) for a in (math.pi / 2 * i / 8 for i in range(1, 9))]
-      for a, b in pairwise(pts):
-        rl.draw_line_ex(a, b, 3.8, amber)
-      fill_poly([rl.Vector2(icon_x + 14, mid_y - 11), rl.Vector2(icon_x + 14, mid_y + 1), rl.Vector2(icon_x + 23, mid_y - 5)], amber)
-    else:
-      box = rl.Rectangle(icon_x + 3, mid_y - 11, 18, 22)
-      rl.draw_rectangle_rounded(box, 0.24, 8, rgb_color(SLOWDOWN_PAPER, alpha))
-      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(box.x + 2, box.y + 2, 14, 18), 0.2, 8, 1.2, rgb_color(SLOWDOWN_INK, alpha))
-      fill_poly([rl.Vector2(icon_x + 7.5, mid_y - 2.5), rl.Vector2(icon_x + 12, mid_y + 5.5), rl.Vector2(icon_x + 16.5, mid_y - 2.5)],
-                rgb_color(SLOWDOWN_INK, alpha))
+      bg = rl.Color(12, 12, 16, int(215 * slow_alpha))
+      border = rgb_color(SLOWDOWN_AMBER, 0.85 * slow_alpha) if self._slowdown_last_why == Why.CURVE else rl.Color(255, 255, 255, int(190 * slow_alpha))
+      rl.draw_rectangle_rounded(pill, 0.45, 8, bg)
+      rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.8, border)
 
-    txt_x = icon_x + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP
-    rl.draw_text_ex(self._font_semi_bold, self._slowdown_last_text,
-                    rl.Vector2(txt_x, mid_y - text_sz.y / 2), SLOWDOWN_FONT_SIZE, 0, rl.Color(255, 255, 255, int(240 * alpha)))
+      icon_x = pill_x + SLOWDOWN_PILL_PAD_X
+      if self._slowdown_last_why == Why.CURVE:
+        amber = rgb_color(SLOWDOWN_AMBER, slow_alpha)
+        pts = [rl.Vector2(icon_x + 5, mid_y + 10), rl.Vector2(icon_x + 5, mid_y + 3)]
+        pts += [rl.Vector2(icon_x + 14 - 9 * math.cos(a), mid_y + 3 - 9 * math.sin(a)) for a in (math.pi / 2 * i / 8 for i in range(1, 9))]
+        for a, b in pairwise(pts):
+          rl.draw_line_ex(a, b, 3.8, amber)
+        fill_poly([rl.Vector2(icon_x + 14, mid_y - 11), rl.Vector2(icon_x + 14, mid_y + 1), rl.Vector2(icon_x + 23, mid_y - 5)], amber)
+      else:
+        box = rl.Rectangle(icon_x + 3, mid_y - 11, 18, 22)
+        rl.draw_rectangle_rounded(box, 0.24, 8, rgb_color(SLOWDOWN_PAPER, slow_alpha))
+        rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(box.x + 2, box.y + 2, 14, 18), 0.2, 8, 1.2, rgb_color(SLOWDOWN_INK, slow_alpha))
+        fill_poly([rl.Vector2(icon_x + 7.5, mid_y - 2.5), rl.Vector2(icon_x + 12, mid_y + 5.5), rl.Vector2(icon_x + 16.5, mid_y - 2.5)],
+                  rgb_color(SLOWDOWN_INK, slow_alpha))
+
+      txt_x = icon_x + SLOWDOWN_ICON_W + SLOWDOWN_ICON_GAP
+      rl.draw_text_ex(self._font_semi_bold, self._slowdown_last_text,
+                      rl.Vector2(txt_x, mid_y - text_sz.y / 2), font_size, 0, rl.Color(255, 255, 255, int(240 * slow_alpha)))
+      return
+
+    if road_alpha >= 1e-2 and self._road_name:
+      fitted = self._fit_road_name(self._road_name, avail_w - SLOWDOWN_PILL_PAD_X * 2)
+      if fitted is None:
+        return
+      road_text, road_size = fitted
+      text_sz = measure_text_cached(self._font_semi_bold, road_text, road_size)
+      pill_w = min(avail_w, SLOWDOWN_PILL_PAD_X * 2 + text_sz.x)
+      pill_x = left_bound + (avail_w - pill_w) / 2
+      pill = rl.Rectangle(pill_x, y, pill_w, SLOWDOWN_PILL_H)
+
+      rl.draw_rectangle_rounded(pill, 0.45, 8, rl.Color(12, 12, 16, int(195 * road_alpha)))
+      rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 1.4, rl.Color(255, 255, 255, int(75 * road_alpha)))
+      rl.draw_text_ex(self._font_semi_bold, road_text,
+                      rl.Vector2(pill_x + (pill_w - text_sz.x) / 2, mid_y - text_sz.y / 2),
+                      road_size, 0, rl.Color(255, 255, 255, int(230 * road_alpha)))
 
   def _draw_torque_uncalibrated_icon(self, rect: rl.Rectangle) -> None:
     visible = self._show_torque_uncalibrated and self._can_draw_top_icons
@@ -377,7 +433,7 @@ class HudRendererSP(HudRenderer):
     super()._render(rect)
     self.blind_spot_indicators.render(rect)
     slowdown_x = self._draw_speed_limit(rect)
-    self._draw_slowdown_pill(rect, slowdown_x)
+    self._draw_bottom_banner(rect, slowdown_x)
     self._draw_torque_uncalibrated_icon(rect)
     self._draw_es_guard_badge(rect)
     self._draw_live_long_pill(rect)
