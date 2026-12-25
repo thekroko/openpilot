@@ -28,6 +28,12 @@ KI = 0.15
 INTERP_SPEEDS = [1, 1.5, 2.0, 3.0, 5, 7.5, 10, 15, 30]
 KP_INTERP = [250, 120, 65, 30, 11.5, 5.5, 3.5, 2.0, KP]
 
+# 2020 Subaru Ascent EPS (~0.30s internal lag + light low-speed assist) oscillates at ~1 Hz below 35 mph
+# with stock low-speed KP_INTERP and FRICTION_THRESHOLD=0.20; halve <35 mph P gain while keeping highway KP unchanged.
+ASCENT_INTERP_SPEEDS = [1, 1.5, 2.0, 3.0, 5, 7.5, 10, 15, 22, 30]
+ASCENT_KP_INTERP = [125, 60, 32, 15, 5.5, 2.75, 1.8, 1.25, 1.0, KP]
+ASCENT_FRICTION_THRESHOLD = 0.3
+
 LP_FILTER_CUTOFF_HZ = 1.2
 JERK_LOOKAHEAD_SECONDS = 0.19
 JERK_GAIN = 0.3
@@ -41,7 +47,12 @@ class LatControlTorque(LatControl):
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
-    self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
+    if CP.carFingerprint == "SUBARU_ASCENT":
+      self.pid = PIDController([ASCENT_INTERP_SPEEDS, ASCENT_KP_INTERP], KI, rate=1/self.dt)
+      self.friction_threshold = ASCENT_FRICTION_THRESHOLD
+    else:
+      self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
+      self.friction_threshold = FRICTION_THRESHOLD
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
@@ -89,7 +100,7 @@ class LatControlTorque(LatControl):
     ff = gravity_adjusted_future_lateral_accel
     # latAccelOffset corrects roll compensation bias from device roll misalignment relative to car roll
     ff -= self.torque_params.latAccelOffset
-    ff += get_friction(error + JERK_GAIN * desired_lateral_jerk, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
+    ff += get_friction(error + JERK_GAIN * desired_lateral_jerk, lateral_accel_deadzone, self.friction_threshold, self.torque_params)
 
     if not active:
       output_torque = 0.0
