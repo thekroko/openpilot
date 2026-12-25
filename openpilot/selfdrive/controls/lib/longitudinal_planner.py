@@ -24,20 +24,25 @@ A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
-# Highway passive-drift floor: prevents E2E's mild highway hill/cruise drift (~-0.10..+0.05 m/s^2) from stalling
-# cruise below set speed, while keeping 100% stock E2E braking at <= -0.20 m/s^2 and all <53 mph driving.
-HWY_E2E_V_MIN_BP = [23.5, 25.5]    # ~52.6 -> 57.0 mph smooth fade-in
-HWY_E2E_DECEL_BP = [-0.20, -0.10]  # m/s^2: full stock E2E <= -0.20, full passive-drift lift >= -0.10
-HWY_E2E_RECOVERY_MAX = 0.35        # m/s^2 (~0.78 mph/s): calm highway cruise recovery cap
+# Highway / rural-road passive-drift floor: prevents E2E's mild cruise/hill drift (~-0.10..+0.05 m/s^2) from stalling
+# below set speed on open >=35 mph roads, while preserving 100% of E2E active braking (<= -0.20 m/s^2),
+# curve slowdowns (SCC-V/SCC-M active, curve_offset < 0, or predicted/current curve lat accel >= 1.2..1.8 m/s^2),
+# and all <35 mph residential/stop-sign driving.
+HWY_E2E_V_MIN_BP = [15.5, 18.0]          # ~34.7 -> 40.3 mph smooth fade-in
+HWY_E2E_DECEL_BP = [-0.20, -0.10]        # m/s^2: full stock E2E <= -0.20, full passive-drift lift >= -0.10
+HWY_E2E_CURVE_LAT_ACCEL_BP = [1.2, 1.8]  # m/s^2: fade out smoothly in/approaching curves so model curve slowing stays intact
+HWY_E2E_RECOVERY_MAX = 0.35              # m/s^2 (~0.78 mph/s): calm cruise recovery cap
 
 
 def apply_highway_e2e_cruise_floor(v_ego: float, a_cruise: float, raw_a_e2e: float, a_e2e: float,
-                                   should_stop_e2e: bool, curve_offset: float) -> float:
-  if should_stop_e2e or curve_offset < 0.0 or a_cruise <= a_e2e:
+                                   should_stop_e2e: bool, curve_offset: float,
+                                   curve_active: bool = False, curve_lat_accel: float = 0.0) -> float:
+  if should_stop_e2e or curve_offset < 0.0 or curve_active or a_cruise <= a_e2e:
     return a_e2e
   v_weight = float(np.interp(v_ego, HWY_E2E_V_MIN_BP, [0.0, 1.0]))
   e2e_weight = float(np.interp(min(raw_a_e2e, a_e2e), HWY_E2E_DECEL_BP, [0.0, 1.0]))
-  weight = v_weight * e2e_weight
+  curve_weight = float(np.interp(abs(curve_lat_accel), HWY_E2E_CURVE_LAT_ACCEL_BP, [1.0, 0.0]))
+  weight = v_weight * e2e_weight * curve_weight
   if weight <= 0.0:
     return a_e2e
   floor_target = min(a_cruise, HWY_E2E_RECOVERY_MAX)
@@ -143,8 +148,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
 
     output_a_target_e2e = self.accel_boost.update(sm, raw_a_target_e2e, curve_offset)
     if self.CP.openpilotLongitudinalControl:
+      curve_active = bool(self.scc.vision.is_active or self.scc.map.is_active)
+      curve_lat_accel = max(abs(float(self.scc.vision.current_lat_acc)), abs(float(self.scc.vision.max_pred_lat_acc)))
       output_a_target_e2e = apply_highway_e2e_cruise_floor(v_ego, self.a_cruise, raw_a_target_e2e,
-                                                           output_a_target_e2e, output_should_stop_e2e, curve_offset)
+                                                           output_a_target_e2e, output_should_stop_e2e, curve_offset,
+                                                           curve_active=curve_active, curve_lat_accel=curve_lat_accel)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

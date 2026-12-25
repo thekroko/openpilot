@@ -25,6 +25,7 @@ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
 
 # Gravity/pitch feedforward (same filter & clamp as Toyota/mpurnell1)
 GRADE_FF_MAX = 1.5  # m/s^2
+G_SENSOR_LONG_OFFSET = 0.13  # m/s^2 zero offset measured against GPS elevation grade on 2020 Ascent (0x13B reads -0.125 low)
 LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only hold to prevent cluster lead icon flicker
 
 # Alpha Longitudinal EyeSight ACC stereo lead-braking guard thresholds (2020 Ascent Brake_Pressure units)
@@ -100,7 +101,7 @@ class CarController(CarControllerBase, SnGCarController):
     # fall back to device pitch when G_Sensor is unavailable.
     orientation_ned = getattr(CC, "orientationNED", ())
     if bool(getattr(CS, "g_sensor_seen", False)):
-      self.grade.update(float(CS.g_sensor_long) - float(getattr(CS.out, "aEgo", 0.0)))
+      self.grade.update(float(CS.g_sensor_long) + G_SENSOR_LONG_OFFSET - float(getattr(CS.out, "aEgo", 0.0)))
     elif len(orientation_ned) == 3:
       self.grade.update(math.sin(orientation_ned[1]) * ACCELERATION_DUE_TO_GRAVITY)
     accel_grade = float(np.clip(self.grade.x, -GRADE_FF_MAX, GRADE_FF_MAX))
