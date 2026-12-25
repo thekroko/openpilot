@@ -289,7 +289,10 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.render(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
-    self._confidence_ball.render(self._content_rect)
+    ball_bottom_pad = 52 if getattr(self._hud_renderer, "_live_long_switch_active", False) else 0
+    ball_rect = rl.Rectangle(self._content_rect.x, self._content_rect.y,
+                             self._content_rect.width, max(0.0, self._content_rect.height - ball_bottom_pad))
+    self._confidence_ball.render(ball_rect)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

@@ -50,8 +50,8 @@ SLOWDOWN_BG_RGB = (26, 28, 32)
 SLOWDOWN_BG_ALPHA = 225  # dark gray, very lightly transparent (~12% see-through)
 SLOWDOWN_ICON_W = 24
 SLOWDOWN_ICON_GAP = 7
-SLOWDOWN_FONT_SIZE = 20
-ROAD_NAME_FONTS = (20, 18, 16)
+SLOWDOWN_FONT_SIZE = 22
+ROAD_NAME_FONTS = (24, 22, 19)
 ROAD_NAME_HOLD_S = 5.0
 SLOWDOWN_AMBER = (255, 176, 46)
 SLOWDOWN_PAPER = (246, 246, 242)
@@ -63,7 +63,7 @@ ES_GUARD_PILL_H = 24
 LIVE_PILL_W = 94
 LIVE_PILL_H = 38
 LIVE_PILL_ROUNDNESS = 0.42  # ~8 px corner radius on 38 px height
-LIVE_PILL_MARGIN_X = 52  # clear of ConfidenceBall column (rect.width - 48..rect.width - 4)
+LIVE_PILL_MARGIN_X = 14  # aligned symmetrically with bottom-left Speed Limit sign; ConfidenceBall stops above
 LIVE_PILL_MARGIN_Y = 12
 LIVE_PILL_FONT_SIZE = 22
 LIVE_PILL_HIT_PAD = 18
@@ -275,7 +275,7 @@ class HudRendererSP(HudRenderer):
     right_bound = (
       rect.x + rect.width - LIVE_PILL_MARGIN_X - LIVE_PILL_W - SLOWDOWN_PILL_GAP
       if self._live_long_switch_active
-      else rect.x + rect.width - LIVE_PILL_MARGIN_X
+      else rect.x + rect.width - 52
     )
     avail_w = right_bound - left_bound
     if avail_w < 64:
