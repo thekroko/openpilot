@@ -4,7 +4,9 @@ local.properties
 *.iml
 build/
 app/build/
+dist/
 *.jks
 *.keystore
+*.p12
 captures/
 .DS_Store

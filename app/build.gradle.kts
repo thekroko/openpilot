@@ -5,13 +5,13 @@ plugins {
 
 android {
     namespace = "com.thekroko.subpilotaa"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.thekroko.subpilotaa"
         minSdk = 26
-        targetSdk = 35
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 1
+        targetSdk = 36
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 2
         versionName = "1.0.${versionCode}"
     }
 

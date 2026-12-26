@@ -22,7 +22,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.10.2"
+          gradle-version: "8.11.1"
 
       - name: Decode release upload keystore (if configured)
         env:
@@ -48,6 +48,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: subpilot-aa-v1.0.${{ github.run_number }}
+          overwrite: true
           path: |
             app/build/outputs/bundle/release/*.aab
             app/build/outputs/apk/debug/*.apk
