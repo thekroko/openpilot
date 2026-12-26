@@ -132,13 +132,16 @@ class MapsNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         TelemetryClient.initAndStart(applicationContext)
+        TelemetryClient.setListenerConnected(true)
         try {
             val active = activeNotifications ?: return
             for (sbn in active) {
                 if (sbn.packageName == GOOGLE_MAPS_PKG && sbn.isOngoing) {
                     val parsed = MapsNavParser.parseNotification(sbn)
                     if (parsed != null) {
-                        TelemetryClient.updateNavManeuver(parsed.toJson(), parsed.text)
+                        TelemetryClient.updateNavManeuver(
+                            parsed.toJson(), parsed.text, parsed.maneuver, parsed.distM.toFloat(), parsed.road
+                        )
                         return
                     }
                 }
@@ -147,12 +150,20 @@ class MapsNotificationListener : NotificationListenerService() {
         }
     }
 
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        TelemetryClient.setListenerConnected(false)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.packageName != GOOGLE_MAPS_PKG) return
         if (!sbn.isOngoing) return
         TelemetryClient.initAndStart(applicationContext)
+        TelemetryClient.setListenerConnected(true)
         val parsed = MapsNavParser.parseNotification(sbn) ?: return
-        TelemetryClient.updateNavManeuver(parsed.toJson(), parsed.text)
+        TelemetryClient.updateNavManeuver(
+            parsed.toJson(), parsed.text, parsed.maneuver, parsed.distM.toFloat(), parsed.road
+        )
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -164,7 +175,7 @@ class MapsNotificationListener : NotificationListenerService() {
             put("maneuver", "none")
             put("dist_m", 0.0)
         }.toString()
-        TelemetryClient.updateNavManeuver(clearJson, "")
+        TelemetryClient.updateNavManeuver(clearJson, "", "none", 0f, "")
     }
 }
 

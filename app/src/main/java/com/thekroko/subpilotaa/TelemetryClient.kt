@@ -43,7 +43,25 @@ object TelemetryClient {
         private set
     @Volatile var lastNavSummary: String = ""
         private set
+    @Volatile var lastNavManeuver: String = "none"
+        private set
+    @Volatile var lastNavDistM: Float = 0f
+        private set
+    @Volatile var lastNavRoad: String = ""
+        private set
+    @Volatile var lastNavRawText: String = ""
+        private set
+    @Volatile var lastNavSentMs: Long = 0L
+        private set
+    @Volatile var lastNavSendOk: Boolean = false
+        private set
+    @Volatile var listenerConnected: Boolean = false
+        private set
+    @Volatile var navNotificationCount: Int = 0
+        private set
     @Volatile var pendingDestLabel: String = ""
+        private set
+    @Volatile var pendingDestSent: Boolean = false
         private set
 
     private var activeNavManeuverJson: String? = null
@@ -99,12 +117,36 @@ object TelemetryClient {
         }
     }
 
-    fun updateNavManeuver(json: String, summary: String) {
+    fun isNavListenerGranted(): Boolean {
+        val ctx = appContext ?: return false
+        return MapsNavParser.isListenerEnabled(ctx)
+    }
+
+    fun setListenerConnected(connected: Boolean) {
+        listenerConnected = connected
+        notifyListeners()
+    }
+
+    fun updateNavManeuver(
+        json: String,
+        summary: String,
+        maneuver: String = "none",
+        distM: Float = 0f,
+        road: String = ""
+    ) {
         val isActive = json.contains("\"active\":true")
         activeNavIsActive = isActive
         activeNavManeuverJson = if (isActive) json else null
         lastNavSummary = if (isActive) summary else ""
-        sendText(json)
+        lastNavManeuver = if (isActive) maneuver else "none"
+        lastNavDistM = if (isActive) distM else 0f
+        lastNavRoad = if (isActive) road else ""
+        lastNavRawText = if (isActive) summary else ""
+        if (isActive) navNotificationCount++
+        lastNavSendOk = sendText(json)
+        if (lastNavSendOk) {
+            lastNavSentMs = android.os.SystemClock.elapsedRealtime()
+        }
         mainHandler.removeCallbacks(navHeartbeatRunnable)
         if (isActive) {
             mainHandler.postDelayed(navHeartbeatRunnable, 2000L)
@@ -121,7 +163,8 @@ object TelemetryClient {
         }.toString()
         pendingDestJson = payload
         pendingDestLabel = "$placeName (${String.format("%.4f, %.4f", lat, lon)})"
-        if (sendText(payload)) {
+        pendingDestSent = sendText(payload)
+        if (pendingDestSent) {
             pendingDestJson = null
         }
         notifyListeners()
@@ -130,6 +173,7 @@ object TelemetryClient {
     fun clearNavDestination() {
         pendingDestJson = null
         pendingDestLabel = ""
+        pendingDestSent = false
         sendText("{\"type\":\"nav_destination\",\"clear\":true}")
         notifyListeners()
     }
@@ -241,10 +285,16 @@ object TelemetryClient {
                 pendingDestJson?.let {
                     if (webSocket.send(it)) {
                         pendingDestJson = null
+                        pendingDestSent = true
                     }
                 }
                 if (activeNavIsActive) {
-                    activeNavManeuverJson?.let { webSocket.send(it) }
+                    activeNavManeuverJson?.let {
+                        if (webSocket.send(it)) {
+                            lastNavSendOk = true
+                            lastNavSentMs = android.os.SystemClock.elapsedRealtime()
+                        }
+                    }
                 }
                 notifyListeners()
             }

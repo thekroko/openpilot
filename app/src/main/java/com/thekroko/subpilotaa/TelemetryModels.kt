@@ -8,7 +8,8 @@ import kotlin.math.sin
 enum class DashboardTab(val label: String) {
     COMMA("Comma 4"),
     CAR("Car / CVT"),
-    TUNE("Tune");
+    TUNE("Tune"),
+    NAV("Nav");
 
     fun next(): DashboardTab {
         val vals = entries
@@ -79,9 +80,11 @@ data class CommaTelemetry(
     val leadM: Float = 0f,
     val leadS: Float = 0f,
     val leadMph: Float = 0f,
+    val navEnabled: Boolean = true,
     val navManeuver: String = "none",
     val navDistM: Float = 0f,
     val navRoad: String = "",
+    val navCapMph: Float = 0f,
     val navFork: String = "none",
     val navSlowing: Boolean = false,
     val navDest: Boolean = false
@@ -180,9 +183,11 @@ object TelemetryParser {
                     leadM = o.optDouble("lead_m", 0.0).toFloat(),
                     leadS = o.optDouble("lead_s", 0.0).toFloat(),
                     leadMph = o.optDouble("lead_mph", 0.0).toFloat(),
+                    navEnabled = o.optBoolean("nav_enabled", true),
                     navManeuver = o.optString("nav_maneuver", "none"),
                     navDistM = o.optDouble("nav_dist_m", 0.0).toFloat(),
                     navRoad = o.optString("nav_road", ""),
+                    navCapMph = o.optDouble("nav_cap_mph", 0.0).toFloat(),
                     navFork = o.optString("nav_fork", "none"),
                     navSlowing = o.optBoolean("nav_slowing", false),
                     navDest = o.optBoolean("nav_dest", false)
@@ -320,7 +325,15 @@ class DemoTelemetryGenerator {
                 lead = true,
                 leadM = (38.0 + 9.0 * sin(t * 0.2 + PI)).toFloat(),
                 leadS = (1.55 + 0.35 * sin(t * 0.2 + PI)).toFloat(),
-                leadMph = (speed - 1.2f)
+                leadMph = (speed - 1.2f),
+                navEnabled = true,
+                navManeuver = if (brakeEvent) "turn_right" else "keep_right",
+                navDistM = (180.0 - (t * 8.0) % 160.0).toFloat().coerceAtLeast(20f),
+                navRoad = "US-4 East",
+                navCapMph = if (brakeEvent) 24.5f else 0f,
+                navFork = if (!brakeEvent) "keepRight" else "none",
+                navSlowing = brakeEvent,
+                navDest = true
             ),
             tune = TuneTelemetry(
                 calPerc = 100,

@@ -112,15 +112,16 @@ class DashboardRenderer {
         val bodyTop = top + headerH + 6f * scale
         val bodyH = (bottom - bodyTop).coerceAtLeast(80f)
 
-        if (latest == null) {
+        if (latest == null && tab != DashboardTab.NAV) {
             drawWaitingOverlay(canvas, left, bodyTop, w, bodyH, status, ip, scale)
             return
         }
 
         when (tab) {
-            DashboardTab.COMMA -> drawCommaTab(canvas, left, bodyTop, w, bodyH, latest, history, scale)
-            DashboardTab.CAR -> drawCarTab(canvas, left, bodyTop, w, bodyH, latest, history, scale)
-            DashboardTab.TUNE -> drawTuneTab(canvas, left, bodyTop, w, bodyH, latest, scale)
+            DashboardTab.COMMA -> drawCommaTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
+            DashboardTab.CAR -> drawCarTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
+            DashboardTab.TUNE -> drawTuneTab(canvas, left, bodyTop, w, bodyH, latest!!, scale)
+            DashboardTab.NAV -> drawNavTab(canvas, left, bodyTop, w, bodyH, latest, scale)
         }
     }
 
@@ -165,15 +166,15 @@ class DashboardRenderer {
         synchronized(this) {
             tabHitRects.clear()
             if (showInlineTabs) {
-                var tx = x + 78f * s
+                var tx = x + 76f * s
                 val pillH = h - 8f * s
                 val py = y + 4f * s
-                val tabGap = 6f * s
-                textPaint.textSize = 16.5f * s
+                val tabGap = 5f * s
+                textPaint.textSize = 15.5f * s
                 textPaint.textAlign = Paint.Align.CENTER
                 for (t in DashboardTab.entries) {
                     val label = t.label
-                    val pillW = (textPaint.measureText(label) + 22f * s).coerceAtLeast(74f * s)
+                    val pillW = (textPaint.measureText(label) + 18f * s).coerceAtLeast(56f * s)
                     val isSel = t == activeTab
                     val r = RectF(tx, py, tx + pillW, py + pillH)
                     tabHitRects[t] = r
@@ -1040,6 +1041,204 @@ class DashboardRenderer {
         drawKeyValRow(canvas, rx + 14f * s, dTop, rInnerW, "Lead Gap", leadStr, leadCol, s)
         drawKeyValRow(canvas, rx + 14f * s, dTop + dStep, rInnerW, "CPU / Fan", String.format("%.0f°C  •  %d%%", cur.tune.cpuC, cur.tune.fanPct), cpuCol, s)
         drawKeyValRow(canvas, rx + 14f * s, dTop + dStep * 2f, rInnerW, "12V Battery", String.format("%.2f V", cur.tune.battV), battCol, s)
+    }
+
+    // -------------------------------------------------------------------------
+    // TAB 4: NAV DEBUG (Phone Maps NotificationListener -> WebSocket -> Comma 4)
+    // -------------------------------------------------------------------------
+    private fun drawNavTab(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        cur: TelemetryFrame?,
+        s: Float
+    ) {
+        val gap = 8f * s
+        val leftW = (w - gap) * 0.50f
+        val rightW = w - gap - leftW
+
+        // Left Card: Phone -> Google Maps NotificationListener & Share Bridge
+        drawCard(canvas, x, y, x + leftW, y + h, 10f * s)
+        val lx = x + 14f * s
+        val lInnerW = leftW - 28f * s
+
+        textPaint.color = textPrimary
+        textPaint.textSize = 18.5f * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("PHONE MAPS BRIDGE", lx, y + 28f * s, textPaint)
+
+        val granted = TelemetryClient.isNavListenerGranted()
+        val bound = TelemetryClient.listenerConnected
+        val permTxt = when {
+            granted && bound -> "LISTENER ON"
+            granted -> "GRANTED"
+            else -> "NO PERM"
+        }
+        val permCol = when {
+            granted && bound -> green
+            granted -> amber
+            else -> red
+        }
+        textPaint.color = permCol
+        textPaint.textSize = 16f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(permTxt, x + leftW - 14f * s, y + 28f * s, textPaint)
+
+        // Raw notification box (2-line wrapped preview so exact Google Maps string is visible)
+        val rawBoxY = y + 38f * s
+        val rawBoxH = 44f * s
+        fillPaint.color = Color.rgb(13, 19, 30)
+        rectF.set(lx, rawBoxY, lx + lInnerW, rawBoxY + rawBoxH)
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, fillPaint)
+        strokePaint.color = cardBorder
+        strokePaint.strokeWidth = 1.2f * s
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, strokePaint)
+
+        val rawTxt = TelemetryClient.lastNavRawText.ifBlank {
+            if (!granted) "Tap 'Nav Off' in phone app to grant Notification Access"
+            else "Waiting for active Google Maps navigation..."
+        }
+        labelPaint.color = if (TelemetryClient.lastNavRawText.isNotBlank()) cyan else textMuted
+        labelPaint.textSize = 14f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        drawTwoLineText(canvas, rawTxt, lx + 8f * s, rawBoxY + 17f * s, lInnerW - 16f * s, 18f * s, labelPaint)
+
+        val kvTop = rawBoxY + rawBoxH + 26f * s
+        val kvStep = ((h - (kvTop - y) - 10f * s) / 5f).coerceAtLeast(28f * s)
+
+        val pMan = TelemetryClient.lastNavManeuver
+        val pDistM = TelemetryClient.lastNavDistM
+        val pDistStr = if (pDistM > 0f) String.format("%.0fm (%.0fft)", pDistM, pDistM * 3.28084f) else "--"
+        val pRoad = TelemetryClient.lastNavRoad.ifBlank { "--" }
+        val lastSentMs = TelemetryClient.lastNavSentMs
+        val ageStr = if (lastSentMs > 0L) {
+            val ageS = (android.os.SystemClock.elapsedRealtime() - lastSentMs) / 1000.0
+            String.format("%.1fs ago (#%d)", ageS, TelemetryClient.navNotificationCount)
+        } else "never"
+        val destStr = TelemetryClient.pendingDestLabel.ifBlank { "None (Share from Maps)" }
+
+        drawKeyValRow(canvas, lx, kvTop, lInnerW, "Parsed Turn", pMan, if (pMan != "none") amber else textMuted, s)
+        drawKeyValRow(canvas, lx, kvTop + kvStep, lInnerW, "Parsed Dist", pDistStr, textPrimary, s)
+        drawKeyValRow(canvas, lx, kvTop + kvStep * 2f, lInnerW, "Parsed Road", trimToWidth(pRoad, lInnerW * 0.55f, textPaint), textPrimary, s)
+        drawKeyValRow(canvas, lx, kvTop + kvStep * 3f, lInnerW, "WS Uplink", ageStr, if (TelemetryClient.lastNavSendOk) green else textMuted, s)
+        drawKeyValRow(
+            canvas, lx, kvTop + kvStep * 4f, lInnerW,
+            "Shared Pin",
+            trimToWidth(destStr, lInnerW * 0.60f, textPaint),
+            if (TelemetryClient.pendingDestSent) green else if (TelemetryClient.pendingDestLabel.isNotBlank()) amber else textMuted,
+            s
+        )
+
+        // Right Card: Comma 4 Live Ack & Control Actions
+        val rx = x + leftW + gap
+        val rInnerW = rightW - 28f * s
+        drawCard(canvas, rx, y, rx + rightW, y + h, 10f * s)
+
+        textPaint.color = textPrimary
+        textPaint.textSize = 18.5f * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("COMMA 4 NAV ASSIST", rx + 14f * s, y + 28f * s, textPaint)
+
+        if (cur == null) {
+            textPaint.color = textMuted
+            textPaint.textSize = 20f * s
+            textPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("Waiting for Comma 4...", rx + rightW * 0.5f, y + h * 0.52f, textPaint)
+            return
+        }
+
+        val c4On = cur.comma.navEnabled
+        textPaint.color = if (c4On) green else red
+        textPaint.textSize = 16.5f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(if (c4On) "TOGGLE ON" else "TOGGLE OFF", rx + rightW - 14f * s, y + 28f * s, textPaint)
+
+        // Big live status banner inside right card
+        val stBoxY = y + 38f * s
+        val stBoxH = 44f * s
+        val bannerCol = when {
+            cur.comma.navSlowing -> amber
+            cur.comma.navFork != "none" -> cyan
+            cur.comma.navManeuver != "none" -> green
+            else -> textMuted
+        }
+        fillPaint.color = Color.argb(38, Color.red(bannerCol), Color.green(bannerCol), Color.blue(bannerCol))
+        rectF.set(rx + 14f * s, stBoxY, rx + rightW - 14f * s, stBoxY + stBoxH)
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, fillPaint)
+        strokePaint.color = bannerCol
+        strokePaint.strokeWidth = 1.5f * s
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, strokePaint)
+
+        val bannerTxt = when {
+            cur.comma.navSlowing -> String.format("PRE-TURN SLOWING → %.0f mph", cur.comma.navCapMph)
+            cur.comma.navFork != "none" -> "FORK BIAS ACTIVE: ${cur.comma.navFork}"
+            cur.comma.navManeuver != "none" -> "ACK: ${cur.comma.navManeuver} @ ${cur.comma.navDistM.roundToInt()}m"
+            else -> "IDLE (No active maneuver)"
+        }
+        textPaint.color = bannerCol
+        textPaint.textSize = 16.5f * s
+        textPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(bannerTxt, rx + rightW * 0.5f, stBoxY + stBoxH * 0.65f, textPaint)
+
+        val rkTop = stBoxY + stBoxH + 26f * s
+        val rkStep = ((h - (rkTop - y) - 10f * s) / 5f).coerceAtLeast(28f * s)
+
+        val c4ManStr = if (cur.comma.navManeuver != "none") {
+            "${cur.comma.navManeuver} @ ${cur.comma.navDistM.roundToInt()}m"
+        } else "none"
+        val c4CapStr = if (cur.comma.navCapMph > 0.5f) {
+            String.format("%.0f mph%s", cur.comma.navCapMph, if (cur.comma.navSlowing) " ACTIVE" else "")
+        } else "none"
+        val forkReason = when {
+            cur.comma.navFork != "none" -> cur.comma.navFork
+            cur.comma.navManeuver !in listOf("keep_left", "keep_right", "ramp_left", "ramp_right") -> "none (not fork)"
+            cur.car.vMph < 25f -> "none (<25 mph)"
+            cur.comma.navDistM > 200f -> "none (>200m)"
+            else -> "none"
+        }
+        val destAckStr = if (cur.comma.navDest) "SET (navd)" else "none"
+
+        drawKeyValRow(canvas, rx + 14f * s, rkTop, rInnerW, "C4 Received", c4ManStr, if (cur.comma.navManeuver != "none") green else textMuted, s)
+        drawKeyValRow(canvas, rx + 14f * s, rkTop + rkStep, rInnerW, "Speed Cap", c4CapStr, if (cur.comma.navSlowing) amber else textPrimary, s)
+        drawKeyValRow(canvas, rx + 14f * s, rkTop + rkStep * 2f, rInnerW, "Fork Desire", forkReason, if (cur.comma.navFork != "none") cyan else textMuted, s)
+        drawKeyValRow(canvas, rx + 14f * s, rkTop + rkStep * 3f, rInnerW, "Limiter", cur.comma.limiter, if (cur.comma.limiter == "Nav Turn") amber else textPrimary, s)
+        drawKeyValRow(canvas, rx + 14f * s, rkTop + rkStep * 4f, rInnerW, "NavDestination", destAckStr, if (cur.comma.navDest) green else textMuted, s)
+    }
+
+    private fun trimToWidth(text: String, maxW: Float, paint: Paint): String {
+        if (paint.measureText(text) <= maxW) return text
+        var out = text
+        while (out.length > 3 && paint.measureText(out + "…") > maxW) {
+            out = out.dropLast(1)
+        }
+        return out + "…"
+    }
+
+    private fun drawTwoLineText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        maxW: Float,
+        lineH: Float,
+        paint: Paint
+    ) {
+        if (paint.measureText(text) <= maxW) {
+            canvas.drawText(text, x, y, paint)
+            return
+        }
+        var split = text.length
+        while (split > 1 && paint.measureText(text.substring(0, split)) > maxW) {
+            split--
+        }
+        val space = text.lastIndexOf(' ', split)
+        val cut = if (space > 4) space else split
+        val line1 = text.substring(0, cut).trim()
+        val line2 = trimToWidth(text.substring(cut).trim(), maxW, paint)
+        canvas.drawText(line1, x, y, paint)
+        canvas.drawText(line2, x, y + lineH, paint)
     }
 
     // -------------------------------------------------------------------------

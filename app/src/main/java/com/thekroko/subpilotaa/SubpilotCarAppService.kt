@@ -207,6 +207,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             DashboardTab.COMMA -> R.drawable.ic_tab_comma
             DashboardTab.CAR -> R.drawable.ic_tab_car
             DashboardTab.TUNE -> R.drawable.ic_tab_tune
+            DashboardTab.NAV -> R.drawable.ic_tab_nav
         }
         val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, tabIconRes))
             .setTint(CarColor.BLUE)
