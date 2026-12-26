@@ -16,8 +16,10 @@ from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.sunnypilot.onroad.blind_spot_indicators import BlindSpotIndicators
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.sign_detector import read_camera_speed_limit
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, Why
 from openpilot.sunnypilot.system.user_defaults import (
+  CAMERA_SPEED_LIMIT_DETECTOR_KEY,
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_LIVE_LONG_MODE_KEY,
   get_subpilot_pref,
@@ -40,6 +42,7 @@ SPEED_LIMIT_H = 76
 SPEED_LIMIT_MARGIN_X = 14
 SPEED_LIMIT_MARGIN_Y = 10
 SPEED_LIMIT_RED = rl.Color(235, 32, 32, 255)
+SPEED_LIMIT_YELLOW = rl.Color(255, 208, 0, 255)
 SPEED_LIMIT_GREY = rl.Color(135, 140, 145, 255)
 
 SLOWDOWN_PILL_H = 38
@@ -95,6 +98,7 @@ class HudRendererSP(HudRenderer):
     self._speed_limit_final: float = 0.0
     self._speed_limit_valid: bool = False
     self._has_speed_limit: bool = False
+    self._speed_limit_from_camera: bool = False
 
     self._slowdown = Slowdown()
     self._slowdown_alpha_filter = FirstOrderFilter(0.0, 0.15, 1 / gui_app.target_fps)
@@ -129,20 +133,14 @@ class HudRendererSP(HudRenderer):
 
     speed_conv = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     has_limit = False
-    if ui_state.received_since_started("longitudinalPlanSP"):
-      resolver = ui_state.sm["longitudinalPlanSP"].speedLimit.resolver
-      if resolver.speedLimitValid and resolver.speedLimit > 0:
-        self._speed_limit = resolver.speedLimit * speed_conv
-        self._speed_limit_final = resolver.speedLimitFinal * speed_conv
-        self._speed_limit_valid = True
-        has_limit = round(self._speed_limit) > 0
+    map_has_limit = False
+    from_camera = False
+    cam_detector_enabled = bool(get_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, params=ui_state.params))
+    cam_limit = read_camera_speed_limit() if cam_detector_enabled else None
+
     if ui_state.received_since_started("liveMapDataSP"):
       lmd = ui_state.sm["liveMapDataSP"]
-      if not has_limit and lmd.speedLimitValid and lmd.speedLimit > 0:
-        self._speed_limit = lmd.speedLimit * speed_conv
-        self._speed_limit_final = self._speed_limit
-        self._speed_limit_valid = True
-        has_limit = round(self._speed_limit) > 0
+      map_has_limit = bool(lmd.speedLimitValid and lmd.speedLimit > 0)
       rn = str(lmd.roadName).strip()
       now_t = rl.get_time()
       if rn:
@@ -152,7 +150,32 @@ class HudRendererSP(HudRenderer):
         self._road_name = ""
     else:
       self._road_name = ""
+
+    if ui_state.received_since_started("longitudinalPlanSP"):
+      resolver = ui_state.sm["longitudinalPlanSP"].speedLimit.resolver
+      if resolver.speedLimitValid and resolver.speedLimit > 0:
+        self._speed_limit = resolver.speedLimit * speed_conv
+        self._speed_limit_final = resolver.speedLimitFinal * speed_conv
+        self._speed_limit_valid = True
+        has_limit = round(self._speed_limit) > 0
+        from_camera = bool(has_limit and not map_has_limit and cam_limit is not None)
+    if not has_limit and map_has_limit:
+      lmd = ui_state.sm["liveMapDataSP"]
+      self._speed_limit = lmd.speedLimit * speed_conv
+      self._speed_limit_final = self._speed_limit
+      self._speed_limit_valid = True
+      has_limit = round(self._speed_limit) > 0
+      from_camera = False
+    if not has_limit and cam_limit is not None:
+      cam_ms = float(cam_limit.get("speed_limit_ms", 0.0))
+      if cam_ms > 0.0:
+        self._speed_limit = cam_ms * speed_conv
+        self._speed_limit_final = self._speed_limit
+        self._speed_limit_valid = True
+        has_limit = round(self._speed_limit) > 0
+        from_camera = has_limit
     self._has_speed_limit = has_limit
+    self._speed_limit_from_camera = from_camera
 
     cp = ui_state.CP
     cp_sp = ui_state.CP_SP
@@ -226,6 +249,7 @@ class HudRendererSP(HudRenderer):
 
     white = rl.Color(255, 255, 255, int(245 * alpha))
     black = rl.Color(0, 0, 0, int(245 * alpha))
+    yellow = rl.fade(SPEED_LIMIT_YELLOW, alpha)
     shadow = rl.Color(0, 0, 0, int(105 * alpha))
 
     if ui_state.is_metric:
@@ -235,6 +259,8 @@ class HudRendererSP(HudRenderer):
       rl.draw_circle(int(cx), int(cy + 2), radius, shadow)
       rl.draw_circle(int(cx), int(cy), radius, white)
       rl.draw_ring(rl.Vector2(cx, cy), radius - 6.0, radius, 0.0, 360.0, 36, rl.fade(SPEED_LIMIT_RED, alpha))
+      if self._speed_limit_from_camera:
+        rl.draw_ring(rl.Vector2(cx, cy), radius, radius + 2.8, 0.0, 360.0, 36, yellow)
       font_size = 26 if len(limit_str) >= 3 else 36
       _draw_text_centered(self._font_bold, limit_str, font_size, cx, cy, txt_color)
       return cx + radius + SLOWDOWN_PILL_GAP
@@ -248,6 +274,9 @@ class HudRendererSP(HudRenderer):
 
       rl.draw_rectangle_rounded(shadow_rect, 0.22, 8, shadow)
       rl.draw_rectangle_rounded(sign_rect, 0.22, 8, white)
+      if self._speed_limit_from_camera:
+        cam_border_rect = rl.Rectangle(x - 2.4, y - 2.4, SPEED_LIMIT_W + 4.8, SPEED_LIMIT_H + 4.8)
+        rl.draw_rectangle_rounded_lines_ex(cam_border_rect, 0.24, 8, 2.6, yellow)
       rl.draw_rectangle_rounded_lines_ex(inner_rect, 0.16, 8, 2.2, black)
 
       _draw_text_centered(self._font_semi_bold, "SPEED", 11, cx, y + 14, black)

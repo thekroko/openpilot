@@ -15,6 +15,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.sign_detector import read_camera_speed_limit
+from openpilot.sunnypilot.system.user_defaults import CAMERA_SPEED_LIMIT_DETECTOR_KEY, get_subpilot_pref
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
@@ -175,6 +177,13 @@ class SpeedLimitResolver:
     source = self._get_source_solution_according_to_policy()
     speed_limit = self.limit_solutions[source] if source else 0.
     distance = self.distance_solutions[source] if source else 0.
+
+    if speed_limit <= 0. and get_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, params=self.params):
+      cam = read_camera_speed_limit()
+      if cam is not None and float(cam.get("speed_limit_ms", 0.0)) > 0.0:
+        speed_limit = float(cam["speed_limit_ms"])
+        distance = 0.
+        source = SpeedLimitSource.car
 
     return speed_limit, distance, source
 
