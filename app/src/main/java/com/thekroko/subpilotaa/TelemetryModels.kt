@@ -1,0 +1,304 @@
+package com.thekroko.subpilotaa
+
+import org.json.JSONObject
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.sin
+
+enum class DashboardTab(val label: String) {
+    COMMA("Comma 4"),
+    CAR("Car / CVT"),
+    TUNE("Tune");
+
+    fun next(): DashboardTab {
+        val vals = entries
+        return vals[(ordinal + 1) % vals.size]
+    }
+}
+
+enum class ConnectionStatus {
+    DISCONNECTED,
+    SEARCHING,
+    CONNECTING,
+    LIVE,
+    DEMO
+}
+
+data class CarTelemetry(
+    val vMph: Float = 0f,
+    val aEgo: Float = 0f,
+    val rpm: Int = 0,
+    val transRpm: Int = 0,
+    val tcSlip: Int = 0,
+    val gear: String = "P",
+    val cvtRatio: Float = 0f,
+    val cvtLock: Boolean = false,
+    val oilF: Float? = null,
+    val coolantF: Float? = null,
+    val cvtF: Float? = null,
+    val gradePct: Float = 0f,
+    val pedalPct: Float = 0f,
+    val brakeBar: Float = 0f,
+    val steerDeg: Float = 0f
+)
+
+data class CommaTelemetry(
+    val enabled: Boolean = false,
+    val madsActive: Boolean = false,
+    val latActive: Boolean = false,
+    val longActive: Boolean = false,
+    val longMode: String = "ACC",
+    val vCruise: Float = 0f,
+    val vTarget: Float = 0f,
+    val speedLimit: Int = 0,
+    val slSrc: String = "none",
+    val limiter: String = "Manual",
+    val road: String = "",
+    val esThr: Int = 1818,
+    val opThr: Int = 1818,
+    val esBrk: Int = 0,
+    val opBrk: Int = 0,
+    val esGuard: Boolean = false,
+    val esAeb: Int = 0,
+    val aTarget: Float = 0f,
+    val modLat: Float = 0f,
+    val bfLat: Float = 0f,
+    val combLat: Float = 0f,
+    val desLat: Float = 0f,
+    val actLat: Float = 0f,
+    val bfTrust: Float = 0f,
+    val bfAround: Boolean = false,
+    val steerTrq: Float = 0f,
+    val steerSat: Boolean = false,
+    val lead: Boolean = false,
+    val leadM: Float = 0f,
+    val leadS: Float = 0f,
+    val leadMph: Float = 0f
+)
+
+data class TuneTelemetry(
+    val calPerc: Int = 0,
+    val ltpValid: Boolean = false,
+    val laf: Float = 0f,
+    val fric: Float = 0f,
+    val off: Float = 0f,
+    val latDelay: Float = 0.35f,
+    val cpuC: Float = 0f,
+    val fanPct: Int = 0,
+    val battV: Float = 0f
+)
+
+data class TelemetryFrame(
+    val t: Double = 0.0,
+    val car: CarTelemetry = CarTelemetry(),
+    val comma: CommaTelemetry = CommaTelemetry(),
+    val tune: TuneTelemetry = TuneTelemetry()
+)
+
+object TelemetryParser {
+    private fun JSONObject.optNullableFloat(key: String): Float? {
+        if (!has(key) || isNull(key)) return null
+        val v = optDouble(key, Double.NaN)
+        return if (v.isNaN()) null else v.toFloat()
+    }
+
+    fun parse(jsonText: String): TelemetryFrame? {
+        return try {
+            val root = JSONObject(jsonText)
+            if (!root.has("car") && !root.has("comma")) return null
+            val c = root.optJSONObject("car") ?: JSONObject()
+            val o = root.optJSONObject("comma") ?: JSONObject()
+            val u = root.optJSONObject("tune") ?: JSONObject()
+
+            TelemetryFrame(
+                t = root.optDouble("t", 0.0),
+                car = CarTelemetry(
+                    vMph = c.optDouble("v_mph", 0.0).toFloat(),
+                    aEgo = c.optDouble("a_ego", 0.0).toFloat(),
+                    rpm = c.optInt("rpm", 0),
+                    transRpm = c.optInt("trans_rpm", 0),
+                    tcSlip = c.optInt("tc_slip", 0),
+                    gear = c.optString("gear", "P"),
+                    cvtRatio = c.optDouble("cvt_ratio", 0.0).toFloat(),
+                    cvtLock = c.optBoolean("cvt_lock", false),
+                    oilF = c.optNullableFloat("oil_f"),
+                    coolantF = c.optNullableFloat("coolant_f"),
+                    cvtF = c.optNullableFloat("cvt_f"),
+                    gradePct = c.optDouble("grade_pct", 0.0).toFloat(),
+                    pedalPct = c.optDouble("pedal_pct", 0.0).toFloat(),
+                    brakeBar = c.optDouble("brake_bar", 0.0).toFloat(),
+                    steerDeg = c.optDouble("steer_deg", 0.0).toFloat()
+                ),
+                comma = CommaTelemetry(
+                    enabled = o.optBoolean("enabled", false),
+                    madsActive = o.optBoolean("mads_active", false),
+                    latActive = o.optBoolean("lat_active", false),
+                    longActive = o.optBoolean("long_active", false),
+                    longMode = o.optString("long_mode", "ACC"),
+                    vCruise = o.optDouble("v_cruise", 0.0).toFloat(),
+                    vTarget = o.optDouble("v_target", 0.0).toFloat(),
+                    speedLimit = o.optInt("speed_limit", 0),
+                    slSrc = o.optString("sl_src", "none"),
+                    limiter = o.optString("limiter", "Manual"),
+                    road = o.optString("road", ""),
+                    esThr = o.optInt("es_thr", 1818),
+                    opThr = o.optInt("op_thr", 1818),
+                    esBrk = o.optInt("es_brk", 0),
+                    opBrk = o.optInt("op_brk", 0),
+                    esGuard = o.optBoolean("es_guard", false),
+                    esAeb = o.optInt("es_aeb", 0),
+                    aTarget = o.optDouble("a_target", 0.0).toFloat(),
+                    modLat = o.optDouble("mod_lat", 0.0).toFloat(),
+                    bfLat = o.optDouble("bf_lat", 0.0).toFloat(),
+                    combLat = o.optDouble("comb_lat", 0.0).toFloat(),
+                    desLat = o.optDouble("des_lat", 0.0).toFloat(),
+                    actLat = o.optDouble("act_lat", 0.0).toFloat(),
+                    bfTrust = o.optDouble("bf_trust", 0.0).toFloat(),
+                    bfAround = o.optBoolean("bf_around", false),
+                    steerTrq = o.optDouble("steer_trq", 0.0).toFloat(),
+                    steerSat = o.optBoolean("steer_sat", false),
+                    lead = o.optBoolean("lead", false),
+                    leadM = o.optDouble("lead_m", 0.0).toFloat(),
+                    leadS = o.optDouble("lead_s", 0.0).toFloat(),
+                    leadMph = o.optDouble("lead_mph", 0.0).toFloat()
+                ),
+                tune = TuneTelemetry(
+                    calPerc = u.optInt("cal_perc", 0),
+                    ltpValid = u.optBoolean("ltp_valid", false),
+                    laf = u.optDouble("laf", 0.0).toFloat(),
+                    fric = u.optDouble("fric", 0.0).toFloat(),
+                    off = u.optDouble("off", 0.0).toFloat(),
+                    latDelay = u.optDouble("lat_delay", 0.35).toFloat(),
+                    cpuC = u.optDouble("cpu_c", 0.0).toFloat(),
+                    fanPct = u.optInt("fan_pct", 0),
+                    battV = u.optDouble("batt_v", 0.0).toFloat()
+                )
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+class TelemetryHistory(private val capacity: Int = 300) {
+    private val buf = ArrayDeque<TelemetryFrame>(capacity)
+
+    @Synchronized
+    fun push(frame: TelemetryFrame) {
+        if (buf.size >= capacity) {
+            buf.removeFirst()
+        }
+        buf.addLast(frame)
+    }
+
+    @Synchronized
+    fun clear() {
+        buf.clear()
+    }
+
+    @Synchronized
+    fun snapshot(): List<TelemetryFrame> = buf.toList()
+
+    @Synchronized
+    fun latest(): TelemetryFrame? = buf.lastOrNull()
+}
+
+class DemoTelemetryGenerator {
+    private var tick = 0
+
+    fun nextFrame(): TelemetryFrame {
+        val t = tick * 0.1
+        tick++
+        val wave1 = sin(t * 0.45)
+        val wave2 = sin(t * 0.19 + 0.8)
+        val brakeEvent = (t % 22.0) in 14.0..17.2
+        val guardEvent = (t % 22.0) in 15.0..16.2
+
+        val speed = (54.0 + 4.5 * wave2 - if (brakeEvent) 6.0 else 0.0).toFloat()
+        val esThr = if (brakeEvent) 1818 else (2600 + 950 * max(0.0, wave1)).toInt()
+        val opThr = if (brakeEvent) 1818 else (2450 + 820 * max(0.0, sin(t * 0.45 - 0.15))).toInt()
+        val esBrk = if (guardEvent) 2450 else if (brakeEvent) 1150 else 0
+        val opBrk = if (guardEvent) 2450 else if (brakeEvent) 1420 else 0
+
+        val modLat = (1.35 * sin(t * 0.35)).toFloat()
+        val bfDelta = (-0.28 * sin(t * 0.35)).toFloat()
+        val combLat = modLat + bfDelta
+        val actLat = (combLat * 0.94 + 0.04 * sin(t * 1.4)).toFloat()
+
+        val engRpm = (1820 + (opThr - 1818) * 0.45).toInt()
+        val tcSlip = if (opThr > 2800) 115 else 42
+        val trRpm = (engRpm - tcSlip).coerceAtLeast(700)
+
+        val limiter = when {
+            guardEvent -> "ES Guard"
+            brakeEvent -> "SCC-Vision"
+            wave2 < -0.5 -> "Lead Car"
+            else -> "Cruise"
+        }
+
+        return TelemetryFrame(
+            t = t,
+            car = CarTelemetry(
+                vMph = speed,
+                aEgo = if (brakeEvent) -1.35f else (0.25 * wave1).toFloat(),
+                rpm = engRpm,
+                transRpm = trRpm,
+                tcSlip = tcSlip,
+                gear = "D",
+                cvtRatio = (0.74 + 0.08 * max(0.0, wave1)).toFloat(),
+                cvtLock = true,
+                oilF = (198.5 + 1.8 * sin(t * 0.05)).toFloat(),
+                coolantF = (191.0 + 0.9 * sin(t * 0.04)).toFloat(),
+                cvtF = (146.2 + 2.4 * sin(t * 0.03)).toFloat(),
+                gradePct = (2.8 * sin(t * 0.22)).toFloat(),
+                pedalPct = 0f,
+                brakeBar = if (brakeEvent) 18.5f else 0f,
+                steerDeg = (combLat * 14.0f)
+            ),
+            comma = CommaTelemetry(
+                enabled = true,
+                madsActive = true,
+                latActive = true,
+                longActive = true,
+                longMode = "ALPHA",
+                vCruise = 58f,
+                vTarget = if (brakeEvent) 46f else 58f,
+                speedLimit = 50,
+                slSrc = if (((t / 15.0).toInt() % 2) == 0) "map" else "camera",
+                limiter = limiter,
+                road = "U.S. Route 4",
+                esThr = esThr,
+                opThr = opThr,
+                esBrk = esBrk,
+                opBrk = opBrk,
+                esGuard = guardEvent,
+                esAeb = if (guardEvent) 1 else 0,
+                aTarget = if (brakeEvent) -1.4f else 0.15f,
+                modLat = modLat,
+                bfLat = bfDelta,
+                combLat = combLat,
+                desLat = combLat,
+                actLat = actLat,
+                bfTrust = (78f + 14f * sin(t * 0.25).toFloat()).coerceIn(0f, 100f),
+                bfAround = false,
+                steerTrq = (combLat * 36f).coerceIn(-100f, 100f),
+                steerSat = false,
+                lead = true,
+                leadM = (38.0 + 9.0 * sin(t * 0.2 + PI)).toFloat(),
+                leadS = (1.55 + 0.35 * sin(t * 0.2 + PI)).toFloat(),
+                leadMph = (speed - 1.2f)
+            ),
+            tune = TuneTelemetry(
+                calPerc = 100,
+                ltpValid = true,
+                laf = 2.670f,
+                fric = 0.114f,
+                off = -0.378f,
+                latDelay = 0.350f,
+                cpuC = 57.4f,
+                fanPct = 42,
+                battV = 14.18f
+            )
+        )
+    }
+}
