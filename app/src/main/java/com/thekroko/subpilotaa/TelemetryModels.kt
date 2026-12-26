@@ -215,10 +215,11 @@ class DemoTelemetryGenerator {
         val guardEvent = (t % 22.0) in 15.0..16.2
 
         val speed = (54.0 + 4.5 * wave2 - if (brakeEvent) 6.0 else 0.0).toFloat()
-        val esThr = if (brakeEvent) 1818 else (2600 + 950 * max(0.0, wave1)).toInt()
-        val opThr = if (brakeEvent) 1818 else (2450 + 820 * max(0.0, sin(t * 0.45 - 0.15))).toInt()
-        val esBrk = if (guardEvent) 2450 else if (brakeEvent) 1150 else 0
-        val opBrk = if (guardEvent) 2450 else if (brakeEvent) 1420 else 0
+        val esThr = if (brakeEvent) 1818 else (2550 + 1150 * max(0.0, wave1)).toInt()
+        val opThr = if (brakeEvent) 1818 else (2400 + 980 * max(0.0, sin(t * 0.45 - 0.15))).toInt()
+        // Realistic 2020 Ascent ES_Brake scale (0..780 max, ~180..350 normal, ~550..680 hard/guard)
+        val esBrk = if (guardEvent) 560 else if (brakeEvent) 240 else 0
+        val opBrk = if (guardEvent) 560 else if (brakeEvent) 295 else 0
 
         val modLat = (1.35 * sin(t * 0.35)).toFloat()
         val bfDelta = (-0.28 * sin(t * 0.35)).toFloat()

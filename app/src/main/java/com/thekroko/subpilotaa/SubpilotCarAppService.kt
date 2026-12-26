@@ -108,6 +108,13 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         surface = null
     }
 
+    override fun onClick(x: Float, y: Float) {
+        val hit = renderer.hitTestTab(x, y)
+        if (hit != null) {
+            selectTab(hit)
+        }
+    }
+
     private fun selectTab(tab: DashboardTab) {
         if (activeTab == tab) return
         activeTab = tab
@@ -120,10 +127,11 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         if (!srf.isValid || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
         val density = surfaceDpi / 160f
+        // Prefer visibleArea so dashboard expands cleanly when Android Auto auto-hides its ActionStrip,
+        // eliminating empty blank space while our inline header tab switcher stays visible 100% of the time.
         val drawRect = when {
-            !stableArea.isEmpty -> Rect(stableArea)
             !visibleArea.isEmpty -> Rect(visibleArea)
-            else -> Rect(0, (56f * density).toInt(), surfaceWidth, surfaceHeight)
+            else -> Rect(0, 0, surfaceWidth, surfaceHeight)
         }
 
         var canvas: android.graphics.Canvas? = null
@@ -137,7 +145,8 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     status = TelemetryClient.status,
                     ip = TelemetryClient.activeIp,
                     history = TelemetryClient.history.snapshot(),
-                    density = density
+                    density = density,
+                    showInlineTabs = true
                 )
             }
         } catch (_: Exception) {

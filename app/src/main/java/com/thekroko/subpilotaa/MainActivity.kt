@@ -204,7 +204,8 @@ class DashboardPreviewView(context: Context) : View(context) {
             status = TelemetryClient.status,
             ip = TelemetryClient.activeIp,
             history = TelemetryClient.history.snapshot(),
-            density = resources.displayMetrics.density
+            density = resources.displayMetrics.density,
+            showInlineTabs = false
         )
     }
 }
