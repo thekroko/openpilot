@@ -78,7 +78,13 @@ data class CommaTelemetry(
     val lead: Boolean = false,
     val leadM: Float = 0f,
     val leadS: Float = 0f,
-    val leadMph: Float = 0f
+    val leadMph: Float = 0f,
+    val navManeuver: String = "none",
+    val navDistM: Float = 0f,
+    val navRoad: String = "",
+    val navFork: String = "none",
+    val navSlowing: Boolean = false,
+    val navDest: Boolean = false
 )
 
 data class TuneTelemetry(
@@ -173,7 +179,13 @@ object TelemetryParser {
                     lead = o.optBoolean("lead", false),
                     leadM = o.optDouble("lead_m", 0.0).toFloat(),
                     leadS = o.optDouble("lead_s", 0.0).toFloat(),
-                    leadMph = o.optDouble("lead_mph", 0.0).toFloat()
+                    leadMph = o.optDouble("lead_mph", 0.0).toFloat(),
+                    navManeuver = o.optString("nav_maneuver", "none"),
+                    navDistM = o.optDouble("nav_dist_m", 0.0).toFloat(),
+                    navRoad = o.optString("nav_road", ""),
+                    navFork = o.optString("nav_fork", "none"),
+                    navSlowing = o.optBoolean("nav_slowing", false),
+                    navDest = o.optBoolean("nav_dest", false)
                 ),
                 tune = TuneTelemetry(
                     calPerc = u.optInt("cal_perc", 0),

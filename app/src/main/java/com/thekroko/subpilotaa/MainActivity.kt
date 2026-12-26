@@ -1,12 +1,14 @@
 package com.thekroko.subpilotaa
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,6 +18,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
@@ -24,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewView: DashboardPreviewView
     private lateinit var ipInput: EditText
     private lateinit var demoBtn: Button
+    private lateinit var navPermBtn: Button
     private lateinit var statusLine: TextView
     private val tabButtons = mutableMapOf<DashboardTab, Button>()
 
@@ -89,9 +93,25 @@ class MainActivity : AppCompatActivity() {
                 TelemetryClient.setDemoMode(!TelemetryClient.demoMode)
                 updateDemoButton()
             }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = (6 * d).toInt() }
         }
         updateDemoButton()
         topBar.addView(demoBtn)
+
+        navPermBtn = Button(this).apply {
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Open Settings → Notification access → subpilot AA", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        updateNavPermButton()
+        topBar.addView(navPermBtn)
         root.addView(topBar)
 
         // Row 2: Status line
@@ -146,10 +166,44 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(previewView)
         setContentView(root)
+        handleShareIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val raw = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return
+        if (raw.isBlank()) return
+        Toast.makeText(this, "Resolving shared destination for Comma 4...", Toast.LENGTH_SHORT).show()
+        ShareDestinationResolver.resolveAsync(this, raw) { dest ->
+            runOnUiThread {
+                if (dest != null) {
+                    TelemetryClient.setPendingNavDestination(dest.lat, dest.lon, dest.name)
+                    Toast.makeText(
+                        this,
+                        "Sent to Comma 4: ${dest.name} (${String.format("%.4f, %.4f", dest.lat, dest.lon)})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    updateStatusText()
+                } else {
+                    Toast.makeText(this, "Could not resolve coordinates from shared Maps link", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        updateNavPermButton()
         handler.removeCallbacks(refreshTick)
         handler.post(refreshTick)
     }
@@ -183,13 +237,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateNavPermButton() {
+        val granted = MapsNavParser.isListenerEnabled(this)
+        if (granted) {
+            navPermBtn.text = "Nav ✓"
+            navPermBtn.setBackgroundColor(Color.rgb(22, 163, 74))
+            navPermBtn.setTextColor(Color.WHITE)
+        } else {
+            navPermBtn.text = "Nav Off"
+            navPermBtn.setBackgroundColor(Color.rgb(180, 83, 9))
+            navPermBtn.setTextColor(Color.WHITE)
+        }
+    }
+
     private fun updateStatusText() {
         val ip = TelemetryClient.activeIp.ifBlank { "auto-discovering" }
         val err = TelemetryClient.lastError
+        val nav = TelemetryClient.lastNavSummary
+        val dest = TelemetryClient.pendingDestLabel
         statusLine.text = buildString {
             append("Status: ").append(TelemetryClient.status.name)
             append("  •  Target: ").append(ip)
-            if (err.isNotBlank() && TelemetryClient.status != ConnectionStatus.LIVE) {
+            if (nav.isNotBlank()) {
+                append("  •  Maps: ").append(nav.take(36))
+            } else if (dest.isNotBlank()) {
+                append("  •  Dest: ").append(dest.take(36))
+            } else if (err.isNotBlank() && TelemetryClient.status != ConnectionStatus.LIVE) {
                 append("  •  ").append(err)
             }
         }

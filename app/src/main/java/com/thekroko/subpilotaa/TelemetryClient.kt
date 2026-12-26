@@ -41,6 +41,14 @@ object TelemetryClient {
         private set
     @Volatile var lastError: String = ""
         private set
+    @Volatile var lastNavSummary: String = ""
+        private set
+    @Volatile var pendingDestLabel: String = ""
+        private set
+
+    private var activeNavManeuverJson: String? = null
+    private var activeNavIsActive: Boolean = false
+    private var pendingDestJson: String? = null
 
     private var appContext: Context? = null
     private var ws: WebSocket? = null
@@ -71,6 +79,59 @@ object TelemetryClient {
         if (!demoMode && started.get()) {
             connectCurrentTarget()
         }
+    }
+
+    private val navHeartbeatRunnable = object : Runnable {
+        override fun run() {
+            val payload = activeNavManeuverJson
+            if (activeNavIsActive && !payload.isNullOrBlank()) {
+                sendText(payload)
+                mainHandler.postDelayed(this, 2000L)
+            }
+        }
+    }
+
+    fun sendText(json: String): Boolean {
+        return try {
+            ws?.send(json) ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun updateNavManeuver(json: String, summary: String) {
+        val isActive = json.contains("\"active\":true")
+        activeNavIsActive = isActive
+        activeNavManeuverJson = if (isActive) json else null
+        lastNavSummary = if (isActive) summary else ""
+        sendText(json)
+        mainHandler.removeCallbacks(navHeartbeatRunnable)
+        if (isActive) {
+            mainHandler.postDelayed(navHeartbeatRunnable, 2000L)
+        }
+        notifyListeners()
+    }
+
+    fun setPendingNavDestination(lat: Double, lon: Double, placeName: String) {
+        val payload = JSONObject().apply {
+            put("type", "nav_destination")
+            put("lat", lat)
+            put("lon", lon)
+            put("place_name", placeName)
+        }.toString()
+        pendingDestJson = payload
+        pendingDestLabel = "$placeName (${String.format("%.4f, %.4f", lat, lon)})"
+        if (sendText(payload)) {
+            pendingDestJson = null
+        }
+        notifyListeners()
+    }
+
+    fun clearNavDestination() {
+        pendingDestJson = null
+        pendingDestLabel = ""
+        sendText("{\"type\":\"nav_destination\",\"clear\":true}")
+        notifyListeners()
     }
 
     fun initAndStart(context: Context) {
@@ -176,6 +237,15 @@ object TelemetryClient {
                 lastError = ""
                 appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     ?.edit()?.putString(KEY_LAST_IP, ip)?.apply()
+                // Flush any shared NavDestination or active Maps maneuver on connect
+                pendingDestJson?.let {
+                    if (webSocket.send(it)) {
+                        pendingDestJson = null
+                    }
+                }
+                if (activeNavIsActive) {
+                    activeNavManeuverJson?.let { webSocket.send(it) }
+                }
                 notifyListeners()
             }
 

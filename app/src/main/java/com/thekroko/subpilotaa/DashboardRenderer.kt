@@ -360,7 +360,7 @@ class DashboardRenderer {
         val lim = cur.comma.limiter
         val limColor = when (lim) {
             "ES Guard" -> red
-            "SCC-Vision", "SCC-Map", "Speed Limit" -> amber
+            "Nav Turn", "SCC-Vision", "SCC-Map", "Speed Limit" -> amber
             "Lead Car" -> orange
             "E2E Model" -> violet
             "Cruise" -> cyan
@@ -377,7 +377,28 @@ class DashboardRenderer {
         textPaint.textAlign = Paint.Align.LEFT
         canvas.drawText(lim, x4 + 12f * s, y + h - 10f * s, textPaint)
 
-        if (cur.comma.lead) {
+        val navBadge = if (cur.comma.navManeuver != "none" && cur.comma.navDistM > 0f) {
+            val arrow = when (cur.comma.navManeuver) {
+                "turn_left", "ramp_left", "keep_left" -> "↰"
+                "turn_right", "ramp_right", "keep_right" -> "↱"
+                "roundabout" -> "↻"
+                "uturn" -> "↶"
+                else -> "↑"
+            }
+            val forkTag = when (cur.comma.navFork) {
+                "keepLeft" -> " L-BIAS"
+                "keepRight" -> " R-BIAS"
+                else -> ""
+            }
+            String.format("%s %.0fm%s", arrow, cur.comma.navDistM, forkTag)
+        } else ""
+
+        if (navBadge.isNotBlank()) {
+            labelPaint.color = if (cur.comma.navSlowing || cur.comma.navFork != "none") amber else cyan
+            labelPaint.textSize = 15.5f * s
+            labelPaint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(navBadge, x4 + col4W - 10f * s, y + 20f * s, labelPaint)
+        } else if (cur.comma.lead) {
             labelPaint.color = if (cur.comma.leadS in 0.1f..1.5f) amber else textMuted
             labelPaint.textSize = 15.5f * s
             labelPaint.textAlign = Paint.Align.RIGHT
