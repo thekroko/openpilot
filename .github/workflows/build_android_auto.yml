@@ -6,6 +6,9 @@ on:
       - android-auto
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -53,3 +56,25 @@ jobs:
             app/build/outputs/bundle/release/*.aab
             app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Publish raw unzipped AAB to GitHub Release (aa-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/subpilot-aa-v1.0.${{ github.run_number }}.aab"
+          cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/subpilot-aa.aab"
+          if gh release view aa-latest >/dev/null 2>&1; then
+            gh release upload aa-latest \
+              "$RUNNER_TEMP/subpilot-aa.aab" \
+              "$RUNNER_TEMP/subpilot-aa-v1.0.${{ github.run_number }}.aab" \
+              --clobber
+            gh release edit aa-latest --target android-auto --notes "Latest signed Android Auto AAB (v1.0.${{ github.run_number }}, commit ${{ github.sha }})"
+          else
+            gh release create aa-latest \
+              "$RUNNER_TEMP/subpilot-aa.aab" \
+              "$RUNNER_TEMP/subpilot-aa-v1.0.${{ github.run_number }}.aab" \
+              --target android-auto \
+              --prerelease \
+              --title "subpilot AA Latest" \
+              --notes "Latest signed Android Auto AAB (v1.0.${{ github.run_number }}, commit ${{ github.sha }})"
+          fi
