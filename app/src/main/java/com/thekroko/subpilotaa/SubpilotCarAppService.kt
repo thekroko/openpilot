@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
@@ -23,6 +24,7 @@ import androidx.car.app.validation.HostValidator
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import kotlin.math.abs
 
 class SubpilotCarAppService : CarAppService() {
     override fun createHostValidator(): HostValidator {
@@ -52,14 +54,18 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     private var surfaceHeight: Int = 0
     private var surfaceDpi: Int = 160
     private var visibleArea: Rect = Rect()
-    private var stableArea: Rect = Rect()
     private var isResumed: Boolean = false
+
+    // Horizontal swipe state (supports both onFling and slow drag via onScroll)
+    private var scrollAccumX: Float = 0f
+    private var lastScrollEventMs: Long = 0L
+    private var lastSwipeSwitchMs: Long = 0L
 
     private val renderTick = object : Runnable {
         override fun run() {
             if (!isResumed) return
             drawFrame()
-            handler.postDelayed(this, 66L) // ~15 fps smooth updates for 10 Hz telemetry
+            handler.postDelayed(this, 66L)
         }
     }
 
@@ -100,8 +106,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
-        this.stableArea = Rect(stableArea)
-        drawFrame()
+        // Ignored intentionally: we use full top (y = 0) + visibleArea.bottom so no dead top band remains.
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -112,6 +117,41 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         val hit = renderer.hitTestTab(x, y)
         if (hit != null) {
             selectTab(hit)
+        }
+    }
+
+    override fun onFling(velocityX: Float, velocityY: Float) {
+        if (abs(velocityX) < 300f || abs(velocityX) <= abs(velocityY)) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSwipeSwitchMs < 350L) return
+        lastSwipeSwitchMs = now
+        scrollAccumX = 0f
+        if (velocityX < 0f) {
+            selectTab(activeTab.next())
+        } else {
+            selectTab(activeTab.prev())
+        }
+    }
+
+    override fun onScroll(distanceX: Float, distanceY: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastSwipeSwitchMs < 350L) return
+        if (now - lastScrollEventMs > 450L) {
+            scrollAccumX = 0f
+        }
+        lastScrollEventMs = now
+        if (abs(distanceX) > abs(distanceY)) {
+            scrollAccumX += distanceX
+            val threshold = (surfaceWidth * 0.14f).coerceIn(85f, 160f)
+            if (scrollAccumX >= threshold) {
+                lastSwipeSwitchMs = now
+                scrollAccumX = 0f
+                selectTab(activeTab.next())
+            } else if (scrollAccumX <= -threshold) {
+                lastSwipeSwitchMs = now
+                scrollAccumX = 0f
+                selectTab(activeTab.prev())
+            }
         }
     }
 
@@ -127,12 +167,12 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         if (!srf.isValid || surfaceWidth <= 0 || surfaceHeight <= 0) return
 
         val density = surfaceDpi / 160f
-        // Prefer visibleArea so dashboard expands cleanly when Android Auto auto-hides its ActionStrip,
-        // eliminating empty blank space while our inline header tab switcher stays visible 100% of the time.
-        val drawRect = when {
-            !visibleArea.isEmpty -> Rect(visibleArea)
-            else -> Rect(0, 0, surfaceWidth, surfaceHeight)
-        }
+        // Always start at top = 0 so Android Auto's stuck visibleArea.top (~90px dead band after
+        // ActionStrip auto-hides) is reclaimed 100%, while still respecting visibleArea.bottom for the dock!
+        val left = if (!visibleArea.isEmpty) visibleArea.left else 0
+        val right = if (!visibleArea.isEmpty) visibleArea.right else surfaceWidth
+        val bottom = if (!visibleArea.isEmpty) visibleArea.bottom else surfaceHeight
+        val drawRect = Rect(left, 0, right, bottom)
 
         var canvas: android.graphics.Canvas? = null
         try {
@@ -150,7 +190,6 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                 )
             }
         } catch (_: Exception) {
-            // Surface can be released asynchronously by head unit
         } finally {
             if (canvas != null) {
                 try {
@@ -161,33 +200,35 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         }
     }
 
-    private fun iconAction(resId: Int, tab: DashboardTab): Action {
-        val tint = if (activeTab == tab) CarColor.BLUE else CarColor.DEFAULT
-        val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, resId))
-            .setTint(tint)
-            .build()
-        return Action.Builder()
-            .setIcon(icon)
-            .setOnClickListener { selectTab(tab) }
-            .build()
-    }
-
     override fun onGetTemplate(): Template {
-        // Android Auto NavigationTemplate ActionStrip permits max 4 actions & max 1 text label.
+        // Minimal 1-icon ActionStrip (required by NavigationTemplate) stays compact in top-right;
+        // primary navigation uses our always-visible inline header pills + left/right swipe.
+        val tabIconRes = when (activeTab) {
+            DashboardTab.COMMA -> R.drawable.ic_tab_comma
+            DashboardTab.CAR -> R.drawable.ic_tab_car
+            DashboardTab.TUNE -> R.drawable.ic_tab_tune
+        }
+        val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, tabIconRes))
+            .setTint(CarColor.BLUE)
+            .build()
         val strip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
-                    .setTitle(activeTab.label)
+                    .setIcon(icon)
                     .setOnClickListener { selectTab(activeTab.next()) }
                     .build()
             )
-            .addAction(iconAction(R.drawable.ic_tab_comma, DashboardTab.COMMA))
-            .addAction(iconAction(R.drawable.ic_tab_car, DashboardTab.CAR))
-            .addAction(iconAction(R.drawable.ic_tab_tune, DashboardTab.TUNE))
+            .build()
+
+        // Including Action.PAN in setMapActionStrip unlocks onScroll/onFling swipe gestures on Android Auto
+        // (on touchscreen head units like the 2020 Ascent, AA hides the PAN button while dispatching swipes).
+        val mapStrip = ActionStrip.Builder()
+            .addAction(Action.PAN)
             .build()
 
         return NavigationTemplate.Builder()
             .setActionStrip(strip)
+            .setMapActionStrip(mapStrip)
             .build()
     }
 }

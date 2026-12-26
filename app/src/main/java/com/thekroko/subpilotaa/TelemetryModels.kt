@@ -14,6 +14,11 @@ enum class DashboardTab(val label: String) {
         val vals = entries
         return vals[(ordinal + 1) % vals.size]
     }
+
+    fun prev(): DashboardTab {
+        val vals = entries
+        return vals[(ordinal - 1 + vals.size) % vals.size]
+    }
 }
 
 enum class ConnectionStatus {
@@ -82,7 +87,15 @@ data class TuneTelemetry(
     val laf: Float = 0f,
     val fric: Float = 0f,
     val off: Float = 0f,
+    val stockLaf: Float = 2.65f,
+    val stockFric: Float = 0.12f,
+    val stockDelay: Float = 0.30f,
     val latDelay: Float = 0.35f,
+    val camStatus: String = "unknown",
+    val camPerc: Int = 0,
+    val camYaw: Float = 0f,
+    val camPitch: Float = 0f,
+    val camRoll: Float = 0f,
     val cpuC: Float = 0f,
     val fanPct: Int = 0,
     val battV: Float = 0f
@@ -168,7 +181,15 @@ object TelemetryParser {
                     laf = u.optDouble("laf", 0.0).toFloat(),
                     fric = u.optDouble("fric", 0.0).toFloat(),
                     off = u.optDouble("off", 0.0).toFloat(),
+                    stockLaf = u.optDouble("stock_laf", 2.65).toFloat(),
+                    stockFric = u.optDouble("stock_fric", 0.12).toFloat(),
+                    stockDelay = u.optDouble("stock_delay", 0.30).toFloat(),
                     latDelay = u.optDouble("lat_delay", 0.35).toFloat(),
+                    camStatus = u.optString("cam_status", "unknown"),
+                    camPerc = u.optInt("cam_perc", 0),
+                    camYaw = u.optDouble("cam_yaw", 0.0).toFloat(),
+                    camPitch = u.optDouble("cam_pitch", 0.0).toFloat(),
+                    camRoll = u.optDouble("cam_roll", 0.0).toFloat(),
                     cpuC = u.optDouble("cpu_c", 0.0).toFloat(),
                     fanPct = u.optInt("fan_pct", 0),
                     battV = u.optDouble("batt_v", 0.0).toFloat()
@@ -246,8 +267,8 @@ class DemoTelemetryGenerator {
                 transRpm = trRpm,
                 tcSlip = tcSlip,
                 gear = "D",
-                cvtRatio = (0.74 + 0.08 * max(0.0, wave1)).toFloat(),
-                cvtLock = true,
+                cvtRatio = (0.82 + 0.55 * max(0.0, wave1)).toFloat(),
+                cvtLock = !brakeEvent,
                 oilF = (198.5 + 1.8 * sin(t * 0.05)).toFloat(),
                 coolantF = (191.0 + 0.9 * sin(t * 0.04)).toFloat(),
                 cvtF = (146.2 + 2.4 * sin(t * 0.03)).toFloat(),
@@ -295,7 +316,15 @@ class DemoTelemetryGenerator {
                 laf = 2.670f,
                 fric = 0.114f,
                 off = -0.378f,
+                stockLaf = 2.650f,
+                stockFric = 0.120f,
+                stockDelay = 0.300f,
                 latDelay = 0.350f,
+                camStatus = "calibrated",
+                camPerc = 100,
+                camYaw = 0.31f,
+                camPitch = 4.43f,
+                camRoll = -0.02f,
                 cpuC = 57.4f,
                 fanPct = 42,
                 battV = 14.18f

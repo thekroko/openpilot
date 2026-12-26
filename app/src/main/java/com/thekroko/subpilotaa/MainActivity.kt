@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -131,6 +132,12 @@ class MainActivity : AppCompatActivity() {
         // Row 4: Full live Canvas preview (exact same renderer used on Android Auto!)
         previewView = DashboardPreviewView(this).apply {
             activeTab = this@MainActivity.activeTab
+            onSwipeTab = { delta ->
+                activeTab = if (delta > 0) activeTab.next() else activeTab.prev()
+                this.activeTab = activeTab
+                updateTabButtons()
+                invalidate()
+            }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -192,7 +199,29 @@ class MainActivity : AppCompatActivity() {
 class DashboardPreviewView(context: Context) : View(context) {
     private val renderer = DashboardRenderer()
     private val drawBounds = Rect()
+    private var touchDownX = 0f
+    private var touchDownY = 0f
     var activeTab: DashboardTab = DashboardTab.COMMA
+    var onSwipeTab: ((Int) -> Unit)? = null
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = event.x
+                touchDownY = event.y
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = event.x - touchDownX
+                val dy = event.y - touchDownY
+                if (kotlin.math.abs(dx) > 70f && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
+                    onSwipeTab?.invoke(if (dx < 0f) 1 else -1)
+                    return true
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
