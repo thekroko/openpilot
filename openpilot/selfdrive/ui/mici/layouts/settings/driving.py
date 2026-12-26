@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callba
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.mici.layouts.settings.initial_cruise_speed import InitialCruiseSpeedButton
 from openpilot.sunnypilot.system.user_defaults import (
+  ANDROID_AUTO_TELEMETRY_KEY,
   CAMERA_SPEED_LIMIT_DETECTOR_KEY,
   SHOW_SPEED_LIMIT_SIGN_KEY,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
@@ -132,6 +133,13 @@ class DrivingLayoutMici(NavScroller):
       description="Detect US speed limit signs from the narrow forward camera when missing from map data.\n" +
                   "Camera-detected signs display a yellow border and log missing map limits for OSM.",
     )
+    self._aa_telemetry_toggle = BigToggle(
+      "android auto telemetry",
+      initial_state=bool(get_subpilot_pref(ANDROID_AUTO_TELEMETRY_KEY, False, params=ui_state.params, force=True)),
+      toggle_callback=self._on_aa_telemetry_toggle,
+      description="Stream live 10 Hz CAN and openpilot telemetry over local Wi-Fi (:8765 / UDP :8766) " +
+                  "for the subpilot AA companion app.",
+    )
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -154,6 +162,7 @@ class DrivingLayoutMici(NavScroller):
       self._speed_limit_toggle,
       self._speed_limit_sign_toggle,
       self._camera_speed_sign_toggle,
+      self._aa_telemetry_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -200,6 +209,9 @@ class DrivingLayoutMici(NavScroller):
   def _on_camera_speed_sign_toggle(self, state: bool):
     set_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, state, params=ui_state.params, bump_version=True)
 
+  def _on_aa_telemetry_toggle(self, state: bool):
+    set_subpilot_pref(ANDROID_AUTO_TELEMETRY_KEY, state, params=ui_state.params, bump_version=True)
+
   def _on_eyesight_brake_guard_toggle(self, state: bool):
     set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, state, params=ui_state.params, bump_version=True)
     restart_needed_callback()
@@ -217,6 +229,7 @@ class DrivingLayoutMici(NavScroller):
     self._speed_limit_toggle._load_value()
     self._speed_limit_sign_toggle.set_checked(bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params, force=True)))
     self._camera_speed_sign_toggle.set_checked(bool(get_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, params=ui_state.params, force=True)))
+    self._aa_telemetry_toggle.set_checked(bool(get_subpilot_pref(ANDROID_AUTO_TELEMETRY_KEY, False, params=ui_state.params, force=True)))
 
     can_scc = bool(ui_state.has_longitudinal_control or ui_state.has_icbm)
     self._scc_vision_toggle.set_visible(can_scc)

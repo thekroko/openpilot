@@ -15,6 +15,7 @@ from openpilot.common.swaglog import cloudlog
 
 SHOW_SPEED_LIMIT_SIGN_KEY = "ShowSpeedLimitSign"
 CAMERA_SPEED_LIMIT_DETECTOR_KEY = "CameraSpeedLimitDetector"
+ANDROID_AUTO_TELEMETRY_KEY = "AndroidAutoTelemetry"
 SUBARU_EYESIGHT_BRAKE_GUARD_KEY = "SubaruEyeSightBrakeGuard"
 SUBARU_LIVE_LONG_SWITCH_KEY = "SubaruLiveLongSwitch"
 SUBARU_LIVE_LONG_MODE_KEY = "SubaruLiveLongMode"
@@ -22,6 +23,7 @@ SUBARU_LIVE_LONG_MODE_KEY = "SubaruLiveLongMode"
 SUBPILOT_PREFS_DEFAULTS: dict[str, Any] = {
   SHOW_SPEED_LIMIT_SIGN_KEY: True,
   CAMERA_SPEED_LIMIT_DETECTOR_KEY: False,
+  ANDROID_AUTO_TELEMETRY_KEY: False,
   SUBARU_EYESIGHT_BRAKE_GUARD_KEY: False,
   SUBARU_LIVE_LONG_SWITCH_KEY: False,
   SUBARU_LIVE_LONG_MODE_KEY: "alpha",

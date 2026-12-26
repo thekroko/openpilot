@@ -13,6 +13,7 @@ from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
 
 from openpilot.sunnypilot.models.helpers import get_active_model_runner
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, use_sunnylink_uploader
+from openpilot.sunnypilot.system.user_defaults import ANDROID_AUTO_TELEMETRY_KEY, get_subpilot_pref
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
@@ -103,6 +104,9 @@ def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
 
   return always_run(started, params, CP)
 
+def telemetryd_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return only_onroad(started, params, CP) and bool(get_subpilot_pref(ANDROID_AUTO_TELEMETRY_KEY, False, params=params))
+
 def or_(*fns):
   return lambda *args: operator.or_(*(fn(*args) for fn in fns))
 
@@ -184,7 +188,7 @@ procs += [
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
   PythonProcess("speedsignd", "openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speedsignd", only_onroad),
-  PythonProcess("telemetryd", "openpilot.sunnypilot.selfdrive.telemetryd", only_onroad),
+  PythonProcess("telemetryd", "openpilot.sunnypilot.selfdrive.telemetryd", telemetryd_ready),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):
