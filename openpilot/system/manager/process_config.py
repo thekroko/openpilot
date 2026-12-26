@@ -184,6 +184,7 @@ procs += [
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
   PythonProcess("speedsignd", "openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speedsignd", only_onroad),
+  PythonProcess("telemetryd", "openpilot.sunnypilot.selfdrive.telemetryd", only_onroad),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):
