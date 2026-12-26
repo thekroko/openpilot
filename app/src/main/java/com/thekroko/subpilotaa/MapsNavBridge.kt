@@ -185,6 +185,7 @@ object ShareDestinationResolver {
     private val AT_LATLON = Pattern.compile("""@(-?\d+\.\d+),(-?\d+\.\d+)""")
     private val Q_LATLON = Pattern.compile("""[?&](?:q|query|ll|daddr)=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)""")
     private val GEO_LATLON = Pattern.compile("""geo:(-?\d+\.\d+),(-?\d+\.\d+)""")
+    private val BARE_LATLON = Pattern.compile("""^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$""")
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -198,7 +199,7 @@ object ShareDestinationResolver {
     data class ResolvedDest(val lat: Double, val lon: Double, val name: String)
 
     private fun extractLatLon(text: String): Pair<Double, Double>? {
-        for (pat in listOf(BANG_3D4D, Q_LATLON, GEO_LATLON, AT_LATLON)) {
+        for (pat in listOf(BANG_3D4D, Q_LATLON, GEO_LATLON, AT_LATLON, BARE_LATLON)) {
             val m = pat.matcher(text)
             if (m.find()) {
                 val lat = m.group(1)?.toDoubleOrNull()

@@ -19,6 +19,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
@@ -28,6 +29,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ipInput: EditText
     private lateinit var demoBtn: Button
     private lateinit var navPermBtn: Button
+    private lateinit var home1Btn: Button
+    private lateinit var home2Btn: Button
     private lateinit var statusLine: TextView
     private val tabButtons = mutableMapOf<DashboardTab, Button>()
 
@@ -114,7 +117,32 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(navPermBtn)
         root.addView(topBar)
 
-        // Row 2: Status line
+        // Row 2: Home 1 & Home 2 quick-launch bar (tap = Go C4 + Maps, long-press = Edit)
+        val homeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (6 * d).toInt() }
+        }
+        home1Btn = Button(this).apply {
+            setOnClickListener { onHomeButtonClick(1) }
+            setOnLongClickListener { showEditHomeDialog(1); true }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * d).toInt()
+            }
+        }
+        home2Btn = Button(this).apply {
+            setOnClickListener { onHomeButtonClick(2) }
+            setOnLongClickListener { showEditHomeDialog(2); true }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        homeBar.addView(home1Btn)
+        homeBar.addView(home2Btn)
+        updateHomeButtons()
+        root.addView(homeBar)
+
+        // Row 3: Status line
         statusLine = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
@@ -187,13 +215,27 @@ class MainActivity : AppCompatActivity() {
         ShareDestinationResolver.resolveAsync(this, raw) { dest ->
             runOnUiThread {
                 if (dest != null) {
-                    TelemetryClient.setPendingNavDestination(dest.lat, dest.lon, dest.name)
-                    Toast.makeText(
-                        this,
-                        "Sent to Comma 4: ${dest.name} (${String.format("%.4f, %.4f", dest.lat, dest.lon)})",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    updateStatusText()
+                    AlertDialog.Builder(this)
+                        .setTitle(dest.name)
+                        .setMessage(String.format("%.5f, %.5f\nSend to Comma 4 & start Google Maps, or save as a Home button?", dest.lat, dest.lon))
+                        .setPositiveButton("Go Now (C4 + Maps)") { _, _ ->
+                            TelemetryClient.setPendingNavDestination(dest.lat, dest.lon, dest.name)
+                            SavedPlacesStore.launchPhoneMapsNavigation(this, dest.lat, dest.lon)
+                            updateStatusText()
+                        }
+                        .setNeutralButton("Save Home 1") { _, _ ->
+                            SavedPlacesStore.saveHome(this, 1, SavedPlace(dest.name.take(22), dest.lat, dest.lon, dest.name))
+                            TelemetryClient.setPendingNavDestination(dest.lat, dest.lon, dest.name)
+                            updateHomeButtons()
+                            Toast.makeText(this, "Saved Home 1: ${dest.name}", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Save Home 2") { _, _ ->
+                            SavedPlacesStore.saveHome(this, 2, SavedPlace(dest.name.take(22), dest.lat, dest.lon, dest.name))
+                            TelemetryClient.setPendingNavDestination(dest.lat, dest.lon, dest.name)
+                            updateHomeButtons()
+                            Toast.makeText(this, "Saved Home 2: ${dest.name}", Toast.LENGTH_SHORT).show()
+                        }
+                        .show()
                 } else {
                     Toast.makeText(this, "Could not resolve coordinates from shared Maps link", Toast.LENGTH_LONG).show()
                 }
@@ -201,9 +243,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun onHomeButtonClick(slot: Int) {
+        val place = SavedPlacesStore.getHome(this, slot)
+        if (place == null) {
+            showEditHomeDialog(slot)
+            return
+        }
+        TelemetryClient.setPendingNavDestination(place.lat, place.lon, place.label)
+        Toast.makeText(this, "C4 + Maps → ${place.label}", Toast.LENGTH_SHORT).show()
+        SavedPlacesStore.launchPhoneMapsNavigation(this, place.lat, place.lon)
+        updateStatusText()
+    }
+
+    private fun showEditHomeDialog(slot: Int) {
+        val cur = SavedPlacesStore.getHome(this, slot)
+        val d = resources.displayMetrics.density
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * d).toInt(), (12 * d).toInt(), (18 * d).toInt(), (4 * d).toInt())
+        }
+        val labelEt = EditText(this).apply {
+            hint = "Label (e.g. Home / VT Home)"
+            setText(cur?.label ?: "Home $slot")
+            isSingleLine = true
+        }
+        val addrEt = EditText(this).apply {
+            hint = "Address, Google Maps link, or lat, lon"
+            setText(cur?.address?.ifBlank { if (cur != null) "${cur.lat}, ${cur.lon}" else "" } ?: "")
+            isSingleLine = true
+        }
+        box.addView(labelEt)
+        box.addView(addrEt)
+
+        AlertDialog.Builder(this)
+            .setTitle("Configure Home $slot (long-press to edit)")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val lbl = labelEt.text.toString().trim().ifBlank { "Home $slot" }
+                val query = addrEt.text.toString().trim()
+                if (query.isBlank()) return@setPositiveButton
+                Toast.makeText(this, "Resolving $lbl...", Toast.LENGTH_SHORT).show()
+                ShareDestinationResolver.resolveAsync(this, query) { dest ->
+                    runOnUiThread {
+                        if (dest != null) {
+                            SavedPlacesStore.saveHome(this, slot, SavedPlace(lbl, dest.lat, dest.lon, query))
+                            updateHomeButtons()
+                            Toast.makeText(this, "Saved $lbl (${String.format("%.4f, %.4f", dest.lat, dest.lon)})", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this, "Could not resolve address/coordinates", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateHomeButtons() {
+        val h1 = SavedPlacesStore.getHome(this, 1)
+        val h2 = SavedPlacesStore.getHome(this, 2)
+        home1Btn.text = if (h1 != null) "⌂ ${h1.label}" else "Set Home 1"
+        home1Btn.setBackgroundColor(if (h1 != null) Color.rgb(22, 42, 68) else Color.rgb(30, 41, 59))
+        home1Btn.setTextColor(Color.WHITE)
+
+        home2Btn.text = if (h2 != null) "⌂ ${h2.label}" else "Set Home 2"
+        home2Btn.setBackgroundColor(if (h2 != null) Color.rgb(22, 42, 68) else Color.rgb(30, 41, 59))
+        home2Btn.setTextColor(Color.WHITE)
+    }
+
     override fun onResume() {
         super.onResume()
         updateNavPermButton()
+        updateHomeButtons()
         handler.removeCallbacks(refreshTick)
         handler.post(refreshTick)
     }
@@ -307,7 +418,9 @@ class DashboardPreviewView(context: Context) : View(context) {
             ip = TelemetryClient.activeIp,
             history = TelemetryClient.history.snapshot(),
             density = resources.displayMetrics.density,
-            showInlineTabs = false
+            showInlineTabs = false,
+            home1 = SavedPlacesStore.getHome(context, 1),
+            home2 = SavedPlacesStore.getHome(context, 2)
         )
     }
 }

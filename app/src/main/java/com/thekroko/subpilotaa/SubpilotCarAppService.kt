@@ -3,6 +3,7 @@ package com.thekroko.subpilotaa
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -10,6 +11,8 @@ import android.view.Surface
 import androidx.car.app.AppManager
 import androidx.car.app.CarAppService
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
+import androidx.car.app.HostException
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.SurfaceCallback
@@ -117,6 +120,30 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         val hit = renderer.hitTestTab(x, y)
         if (hit != null) {
             selectTab(hit)
+            return
+        }
+        if (activeTab == DashboardTab.NAV) {
+            val homeSlot = renderer.hitTestNavAction(x, y)
+            if (homeSlot == 1 || homeSlot == 2) {
+                launchSavedHome(homeSlot)
+            }
+        }
+    }
+
+    private fun launchSavedHome(slot: Int) {
+        val place = SavedPlacesStore.getHome(carContext, slot)
+        if (place == null) {
+            CarToast.makeText(carContext, "Set Home $slot in phone app first", CarToast.LENGTH_SHORT).show()
+            return
+        }
+        TelemetryClient.setPendingNavDestination(place.lat, place.lon, place.label)
+        CarToast.makeText(carContext, "Navigating to ${place.label} (C4 + Maps)", CarToast.LENGTH_SHORT).show()
+        try {
+            val navIntent = Intent(CarContext.ACTION_NAVIGATE, Uri.parse("geo:${place.lat},${place.lon}"))
+            carContext.startCarApp(navIntent)
+        } catch (_: HostException) {
+            CarToast.makeText(carContext, "Sent to Comma 4 (start Maps manually)", CarToast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
         }
     }
 
@@ -186,7 +213,9 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     ip = TelemetryClient.activeIp,
                     history = TelemetryClient.history.snapshot(),
                     density = density,
-                    showInlineTabs = true
+                    showInlineTabs = true,
+                    home1 = SavedPlacesStore.getHome(carContext, 1),
+                    home2 = SavedPlacesStore.getHome(carContext, 2)
                 )
             }
         } catch (_: Exception) {
