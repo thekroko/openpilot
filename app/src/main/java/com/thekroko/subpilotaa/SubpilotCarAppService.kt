@@ -17,6 +17,7 @@ import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
+import androidx.car.app.annotations.ExperimentalCarApi
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
@@ -28,6 +29,7 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.MapController
 import androidx.car.app.navigation.model.MapWithContentTemplate
+import androidx.car.app.navigation.model.PanModeListener
 import androidx.car.app.validation.HostValidator
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -248,6 +250,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             .build()
     }
 
+    @OptIn(ExperimentalCarApi::class)
     override fun onGetTemplate(): Template {
         // Using CATEGORY_POI + MapWithContentTemplate lets Google Maps stay actively navigating
         // while subpilot AA is open (Android Auto only kicks Google Maps out for CATEGORY_NAVIGATION apps).
@@ -290,7 +293,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     .addAction(Action.PAN)
                     .build()
             )
-            .setPanModeListener { }
+            .setPanModeListener(PanModeListener { _ -> })
             .build()
 
         return MapWithContentTemplate.Builder()
