@@ -1,6 +1,11 @@
 package com.thekroko.subpilotaa
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +17,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
@@ -20,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object TelemetryClient {
     const val DEFAULT_PORT = 8765
     const val UDP_DISCOVERY_PORT = 8766
+    const val COMMA_AP_IP = "192.168.43.1"
     private const val PREFS_NAME = "subpilot_aa_prefs"
     private const val KEY_LAST_IP = "last_ip"
     private const val KEY_MANUAL_IP = "manual_ip"
@@ -74,6 +81,9 @@ object TelemetryClient {
     private var udpSocket: DatagramSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var reconnectScheduled = false
+    @Volatile private var wifiNetwork: Network? = null
+    @Volatile private var wifiHttpClient: OkHttpClient? = null
+    @Volatile private var detectedCommaApIp: String = ""
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -189,9 +199,71 @@ object TelemetryClient {
             activeIp = manualIp.ifBlank { prefs.getString(KEY_LAST_IP, "")?.trim() ?: "" }
         }
         if (started.compareAndSet(false, true)) {
+            startWifiNetworkMonitor(ctx)
             startUdpDiscovery(ctx)
             if (!demoMode) {
                 connectCurrentTarget()
+            }
+        }
+    }
+
+    private fun startWifiNetworkMonitor(context: Context) {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            // Explicitly remove NET_CAPABILITY_INTERNET so Android delivers the Comma 4's
+            // local no-internet Hotspot AP (192.168.43.1) while keeping 5G/LTE as default internet!
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    wifiNetwork = network
+                    wifiHttpClient = httpClient.newBuilder()
+                        .socketFactory(network.socketFactory)
+                        .build()
+                    val lp = cm.getLinkProperties(network)
+                    inspectWifiLinkProperties(lp)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (wifiNetwork == null || wifiNetwork == network) {
+                        wifiNetwork = network
+                        wifiHttpClient = httpClient.newBuilder()
+                            .socketFactory(network.socketFactory)
+                            .build()
+                        inspectWifiLinkProperties(linkProperties)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (wifiNetwork == network) {
+                        wifiNetwork = null
+                        wifiHttpClient = null
+                        if (detectedCommaApIp.isNotBlank()) {
+                            detectedCommaApIp = ""
+                        }
+                    }
+                }
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun inspectWifiLinkProperties(lp: LinkProperties?) {
+        if (lp == null) return
+        val onCommaApSubnet = lp.linkAddresses.any { la ->
+            val addr = la.address
+            addr is Inet4Address && (addr.hostAddress ?: "").startsWith("192.168.43.")
+        }
+        val prevAp = detectedCommaApIp
+        detectedCommaApIp = if (onCommaApSubnet) COMMA_AP_IP else ""
+        if (onCommaApSubnet && manualIp.isBlank() && (prevAp != COMMA_AP_IP || status != ConnectionStatus.LIVE)) {
+            activeIp = COMMA_AP_IP
+            mainHandler.post {
+                if (!demoMode && status != ConnectionStatus.LIVE) {
+                    connectCurrentTarget()
+                }
             }
         }
     }
@@ -259,10 +331,10 @@ object TelemetryClient {
 
     private fun connectCurrentTarget() {
         if (demoMode) return
-        val ip = manualIp.ifBlank { activeIp }
+        val ip = manualIp.ifBlank { detectedCommaApIp.ifBlank { activeIp } }
         if (ip.isBlank()) {
             status = ConnectionStatus.SEARCHING
-            lastError = "Listening for Comma 4 on UDP :$UDP_DISCOVERY_PORT"
+            lastError = "Listening for Comma 4 (AP 192.168.43.1 / UDP :$UDP_DISCOVERY_PORT)"
             notifyListeners()
             return
         }
@@ -273,7 +345,9 @@ object TelemetryClient {
 
         val url = "ws://$ip:$DEFAULT_PORT/ws"
         val req = Request.Builder().url(url).build()
-        ws = httpClient.newWebSocket(req, object : WebSocketListener() {
+        // Bind to TRANSPORT_WIFI when connecting to Comma 4's no-internet AP (192.168.43.x) so 5G/LTE stays default for Maps/music
+        val clientToUse = if (ip.startsWith("192.168.43.") && wifiHttpClient != null) wifiHttpClient!! else httpClient
+        ws = clientToUse.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (demoMode || webSocket !== ws) return
                 status = ConnectionStatus.LIVE
