@@ -10,7 +10,7 @@ class MapsNavParserTest {
     fun etaArriveInSubTextDoesNotTriggerArriveManeuver() {
         val parsed = MapsNavParser.parseFields(
             title = "2.4 mi",
-            text = "Continue on U.S. Route 4",
+            text = "Continue on State Route 1",
             subText = "45 min · 32 mi · Arrive 12:30 PM"
         )
         assertNotNull(parsed)
@@ -35,7 +35,7 @@ class MapsNavParserTest {
     fun leftExitClassifiesAsRampLeft() {
         val parsed = MapsNavParser.parseFields(
             title = "0.3 mi",
-            text = "Exit 10B on the left toward I-91 N",
+            text = "Exit 10B on the left toward I-10 N",
             subText = "15 min · 10 mi · Arrive 12:30 PM"
         )
         assertNotNull(parsed)
@@ -68,7 +68,7 @@ class MapsNavParserTest {
     fun roundaboutTakesPriorityOverExitWord() {
         val parsed = MapsNavParser.parseFields(
             title = "500 ft",
-            text = "At the roundabout, take the 2nd exit onto US-4"
+            text = "At the roundabout, take the 2nd exit onto Highway 1"
         )
         assertNotNull(parsed)
         assertEquals("roundabout", parsed!!.maneuver)
@@ -78,7 +78,7 @@ class MapsNavParserTest {
     fun takeTheRampClassifiesAsRampRightAndMergeStaysStraight() {
         val ramp = MapsNavParser.parseFields(
             title = "0.3 mi",
-            text = "Take the ramp to Wilder",
+            text = "Take the ramp to Oakville",
             subText = "35 min · 22 mi · Arrive 3:03 PM"
         )
         assertNotNull(ramp)
@@ -86,23 +86,23 @@ class MapsNavParserTest {
 
         val merge = MapsNavParser.parseFields(
             title = "0.1 mi",
-            text = "Merge onto I-91 S",
+            text = "Merge onto I-10 S",
             subText = "35 min · 22 mi · Arrive 3:03 PM"
         )
         assertNotNull(merge)
         assertEquals("straight", merge!!.maneuver)
-        assertEquals("I-91 S", merge.road)
+        assertEquals("I-10 S", merge.road)
     }
 
     @Test
     fun roadExtractionPrefersOntoOverOnTheRight() {
         val parsed = MapsNavParser.parseFields(
             title = "10 mi",
-            text = "Turn right after Maplefields (on the right) onto Pleasant St",
+            text = "Turn right after Corner Market (on the right) onto Oak Ave",
             subText = "20 min · 12 mi · Arrive 3:03 PM"
         )
         assertNotNull(parsed)
         assertEquals("turn_right", parsed!!.maneuver)
-        assertEquals("Pleasant St", parsed.road)
+        assertEquals("Oak Ave", parsed.road)
     }
 }
