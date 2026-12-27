@@ -18,6 +18,7 @@ import androidx.car.app.Session
 import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.annotations.ExperimentalCarApi
+import androidx.car.app.constraints.ConstraintManager
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
@@ -254,14 +255,23 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     override fun onGetTemplate(): Template {
         // Using CATEGORY_POI + MapWithContentTemplate lets Google Maps stay actively navigating
         // while subpilot AA is open (Android Auto only kicks Google Maps out for CATEGORY_NAVIGATION apps).
+        val maxListItems = try {
+            carContext.getCarService(ConstraintManager::class.java)
+                .getContentLimit(ConstraintManager.CONTENT_LIMIT_TYPE_LIST)
+                .coerceAtLeast(6)
+        } catch (_: Exception) {
+            6
+        }
         val listBuilder = ItemList.Builder()
             .addItem(buildTabRow(DashboardTab.COMMA, "Throttle • Brake • Blendful", R.drawable.ic_tab_comma))
             .addItem(buildTabRow(DashboardTab.CAR, "Temps • RPM • CVT", R.drawable.ic_tab_car))
             .addItem(buildTabRow(DashboardTab.TUNE, "Torque • Cam • Health", R.drawable.ic_tab_tune))
             .addItem(buildTabRow(DashboardTab.NAV, "Live Maps Bridge", R.drawable.ic_tab_nav))
+            .addItem(buildTabRow(DashboardTab.ZONES, "Strict Zones • OSM Signs", R.drawable.ic_tab_zones))
+        var itemCount = 5
 
         val home1 = SavedPlacesStore.getHome(carContext, 1)
-        if (home1 != null) {
+        if (home1 != null && itemCount < maxListItems) {
             listBuilder.addItem(
                 Row.Builder()
                     .setTitle("Go: ${home1.label}")
@@ -269,9 +279,10 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     .setOnClickListener { launchSavedHome(1) }
                     .build()
             )
+            itemCount++
         }
         val home2 = SavedPlacesStore.getHome(carContext, 2)
-        if (home2 != null) {
+        if (home2 != null && itemCount < maxListItems) {
             listBuilder.addItem(
                 Row.Builder()
                     .setTitle("Go: ${home2.label}")

@@ -9,7 +9,8 @@ enum class DashboardTab(val label: String) {
     COMMA("Comma 4"),
     CAR("Car / CVT"),
     TUNE("Tune"),
-    NAV("Nav");
+    NAV("Nav"),
+    ZONES("Zones");
 
     fun next(): DashboardTab {
         val vals = entries
@@ -110,11 +111,39 @@ data class TuneTelemetry(
     val battV: Float = 0f
 )
 
+data class StrictZoneInfo(
+    val name: String = "",
+    val distMi: Float = -1f,
+    val radiusM: Int = 0,
+    val trigMph: Int = 0,
+    val capText: String = "",
+    val active: Boolean = false,
+    val limiting: Boolean = false
+)
+
+data class MissingSignInfo(
+    val road: String = "",
+    val mph: Int = 0,
+    val osmMph: Int = 0,
+    val conf: Float = 0f,
+    val frames: Int = 0,
+    val ts: String = ""
+)
+
+data class ZonesTelemetry(
+    val enabled: Boolean = true,
+    val activeName: String = "",
+    val items: List<StrictZoneInfo> = emptyList(),
+    val missingTotal: Int = 0,
+    val missingSigns: List<MissingSignInfo> = emptyList()
+)
+
 data class TelemetryFrame(
     val t: Double = 0.0,
     val car: CarTelemetry = CarTelemetry(),
     val comma: CommaTelemetry = CommaTelemetry(),
-    val tune: TuneTelemetry = TuneTelemetry()
+    val tune: TuneTelemetry = TuneTelemetry(),
+    val zones: ZonesTelemetry = ZonesTelemetry()
 )
 
 object TelemetryParser {
@@ -131,6 +160,50 @@ object TelemetryParser {
             val c = root.optJSONObject("car") ?: JSONObject()
             val o = root.optJSONObject("comma") ?: JSONObject()
             val u = root.optJSONObject("tune") ?: JSONObject()
+            val zObj = root.optJSONObject("zones")
+
+            val zoneItems = mutableListOf<StrictZoneInfo>()
+            val zArr = zObj?.optJSONArray("items")
+            if (zArr != null) {
+                for (i in 0 until zArr.length()) {
+                    val it = zArr.optJSONObject(i) ?: continue
+                    zoneItems.add(
+                        StrictZoneInfo(
+                            name = it.optString("name", ""),
+                            distMi = it.optDouble("dist_mi", -1.0).toFloat(),
+                            radiusM = it.optInt("radius_m", 0),
+                            trigMph = it.optInt("trig_mph", 0),
+                            capText = it.optString("cap_text", ""),
+                            active = it.optBoolean("active", false),
+                            limiting = it.optBoolean("limiting", false)
+                        )
+                    )
+                }
+            }
+            val missingSigns = mutableListOf<MissingSignInfo>()
+            val mArr = zObj?.optJSONArray("missing_signs")
+            if (mArr != null) {
+                for (i in 0 until mArr.length()) {
+                    val it = mArr.optJSONObject(i) ?: continue
+                    missingSigns.add(
+                        MissingSignInfo(
+                            road = it.optString("road", "Unnamed"),
+                            mph = it.optInt("mph", 0),
+                            osmMph = it.optInt("osm_mph", 0),
+                            conf = it.optDouble("conf", 0.0).toFloat(),
+                            frames = it.optInt("frames", 0),
+                            ts = it.optString("ts", "")
+                        )
+                    )
+                }
+            }
+            val zones = ZonesTelemetry(
+                enabled = zObj?.optBoolean("enabled", true) ?: true,
+                activeName = zObj?.optString("active_name", "") ?: "",
+                items = zoneItems,
+                missingTotal = zObj?.optInt("missing_total", missingSigns.size) ?: 0,
+                missingSigns = missingSigns
+            )
 
             TelemetryFrame(
                 t = root.optDouble("t", 0.0),
@@ -210,7 +283,8 @@ object TelemetryParser {
                     cpuC = u.optDouble("cpu_c", 0.0).toFloat(),
                     fanPct = u.optInt("fan_pct", 0),
                     battV = u.optDouble("batt_v", 0.0).toFloat()
-                )
+                ),
+                zones = zones
             )
         } catch (_: Exception) {
             null
@@ -353,6 +427,20 @@ class DemoTelemetryGenerator {
                 cpuC = 57.4f,
                 fanPct = 42,
                 battV = 14.18f
+            ),
+            zones = ZonesTelemetry(
+                enabled = true,
+                activeName = if (brakeEvent) "Zone A" else "",
+                items = listOf(
+                    StrictZoneInfo("Zone A", if (brakeEvent) 0.2f else 1.4f, 1600, 25, "25 mph", brakeEvent, brakeEvent),
+                    StrictZoneInfo("Zone B", 5.8f, 1200, 30, "35 mph", false, false),
+                    StrictZoneInfo("Zone C", 11.2f, 1800, 35, "limit", false, false)
+                ),
+                missingTotal = 2,
+                missingSigns = listOf(
+                    MissingSignInfo("Sample Highway", 45, 40, 0.84f, 3, "12/27 14:22"),
+                    MissingSignInfo("Side Road", 30, 0, 0.79f, 2, "12/26 16:05")
+                )
             )
         )
     }

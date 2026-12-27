@@ -180,6 +180,10 @@ class MainActivity : AppCompatActivity() {
         for (tab in DashboardTab.entries) {
             val btn = Button(this).apply {
                 text = tab.label
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt())
                 setOnClickListener {
                     activeTab = tab
                     previewView.activeTab = tab
@@ -187,7 +191,7 @@ class MainActivity : AppCompatActivity() {
                     previewView.invalidate()
                 }
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = if (tab != DashboardTab.entries.last()) (6 * d).toInt() else 0
+                    marginEnd = if (tab != DashboardTab.entries.last()) (4 * d).toInt() else 0
                 }
             }
             tabButtons[tab] = btn

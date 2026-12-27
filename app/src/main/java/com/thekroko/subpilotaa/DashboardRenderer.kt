@@ -135,6 +135,7 @@ class DashboardRenderer {
             DashboardTab.CAR -> drawCarTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
             DashboardTab.TUNE -> drawTuneTab(canvas, left, bodyTop, w, bodyH, latest!!, scale)
             DashboardTab.NAV -> drawNavTab(canvas, left, bodyTop, w, bodyH, latest, scale, home1, home2, showInlineTabs)
+            DashboardTab.ZONES -> drawZonesTab(canvas, left, bodyTop, w, bodyH, latest!!, scale)
         }
     }
 
@@ -1312,6 +1313,208 @@ class DashboardRenderer {
         labelPaint.textSize = 14.5f * s
         labelPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(if (configured) "GO →" else "Set in app", x + w - 14f * s, y + h * 0.62f, labelPaint)
+    }
+
+    // -------------------------------------------------------------------------
+    // TAB 5: ZONES (Strict Speed Zones + Detected Missing/Mismatch OSM Signs)
+    // -------------------------------------------------------------------------
+    private fun drawZonesTab(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        latest: TelemetryFrame,
+        s: Float
+    ) {
+        val gap = 8f * s
+        val landscape = w >= h * 1.12f
+        if (landscape) {
+            val colW = (w - gap) * 0.5f
+            drawStrictZonesCard(canvas, x, y, colW, h, latest.zones, s)
+            drawMissingSignsCard(canvas, x + colW + gap, y, colW, h, latest.zones, s)
+        } else {
+            val topH = (h - gap) * 0.48f
+            val botH = h - gap - topH
+            drawStrictZonesCard(canvas, x, y, w, topH, latest.zones, s)
+            drawMissingSignsCard(canvas, x, y + topH + gap, w, botH, latest.zones, s)
+        }
+    }
+
+    private fun drawStrictZonesCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        z: ZonesTelemetry,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 10f * s)
+        val pad = 12f * s
+        val headerY = y + 23f * s
+
+        labelPaint.color = textPrimary
+        labelPaint.textSize = 15.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("STRICT SPEED ZONES (${z.items.size})", x + pad, headerY, labelPaint)
+
+        val badgeText = when {
+            !z.enabled -> "OFF"
+            z.activeName.isNotBlank() -> "ACTIVE"
+            else -> "ARMED"
+        }
+        val badgeColor = when {
+            !z.enabled -> textMuted
+            z.activeName.isNotBlank() -> red
+            else -> green
+        }
+        labelPaint.color = badgeColor
+        labelPaint.textSize = 14.5f * s
+        labelPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(badgeText, x + w - pad, headerY, labelPaint)
+
+        val listTop = y + 34f * s
+        val listBottom = y + h - 8f * s
+        val availH = (listBottom - listTop).coerceAtLeast(30f)
+
+        if (z.items.isEmpty()) {
+            labelPaint.color = textMuted
+            labelPaint.textSize = 16f * s
+            labelPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("No strict zones configured on Comma 4", x + w * 0.5f, listTop + availH * 0.48f, labelPaint)
+            return
+        }
+
+        val maxRows = ((availH / (48f * s)).toInt()).coerceIn(2, 6)
+        val shown = z.items.take(maxRows)
+        val rowGap = 6f * s
+        val rowH = ((availH - rowGap * (shown.size - 1)) / shown.size).coerceIn(38f * s, 68f * s)
+
+        shown.forEachIndexed { idx, item ->
+            val ry = listTop + idx * (rowH + rowGap)
+            rectF.set(x + pad * 0.7f, ry, x + w - pad * 0.7f, ry + rowH)
+            fillPaint.color = if (item.active) Color.argb(55, 239, 68, 68) else Color.rgb(15, 23, 36)
+            canvas.drawRoundRect(rectF, 8f * s, 8f * s, fillPaint)
+            strokePaint.color = if (item.active) red else cardBorder
+            strokePaint.strokeWidth = if (item.active) 2.2f * s else 1.2f * s
+            canvas.drawRoundRect(rectF, 8f * s, 8f * s, strokePaint)
+
+            val rx = rectF.left + 10f * s
+            val rRight = rectF.right - 10f * s
+            val distText = when {
+                item.active && item.limiting -> "CAP ${item.capText.uppercase()}"
+                item.active -> "IN ZONE"
+                item.distMi >= 0f -> String.format("%.1f mi", item.distMi)
+                else -> "—"
+            }
+            labelPaint.color = if (item.active) red else cyan
+            labelPaint.textSize = 15.5f * s
+            labelPaint.textAlign = Paint.Align.RIGHT
+            val distW = labelPaint.measureText(distText) + 10f * s
+            canvas.drawText(distText, rRight, ry + rowH * 0.46f, labelPaint)
+
+            textPaint.color = if (item.active) red else textPrimary
+            textPaint.textSize = 17.5f * s
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(trimToWidth(item.name, (rRight - rx - distW).coerceAtLeast(60f), textPaint), rx, ry + rowH * 0.45f, textPaint)
+
+            val radMi = item.radiusM / 1609.344f
+            val trigStr = if (item.trigMph > 0) "≤${item.trigMph}" else "any"
+            val sub = "$trigStr → ${item.capText}  •  r ${String.format("%.1f", radMi)} mi"
+            labelPaint.color = textMuted
+            labelPaint.textSize = 13.5f * s
+            labelPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(trimToWidth(sub, (rRight - rx).coerceAtLeast(80f), labelPaint), rx, ry + rowH * 0.82f, labelPaint)
+        }
+    }
+
+    private fun drawMissingSignsCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        z: ZonesTelemetry,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 10f * s)
+        val pad = 12f * s
+        val headerY = y + 23f * s
+
+        labelPaint.color = textPrimary
+        labelPaint.textSize = 15.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("MISSING / OSM SIGNS (${z.missingTotal})", x + pad, headerY, labelPaint)
+
+        labelPaint.color = amber
+        labelPaint.textSize = 13.5f * s
+        labelPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("CAMERA LOG", x + w - pad, headerY, labelPaint)
+
+        val listTop = y + 34f * s
+        val listBottom = y + h - 8f * s
+        val availH = (listBottom - listTop).coerceAtLeast(30f)
+
+        if (z.missingSigns.isEmpty()) {
+            labelPaint.color = textMuted
+            labelPaint.textSize = 16f * s
+            labelPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("No missing or mismatched signs logged yet", x + w * 0.5f, listTop + availH * 0.48f, labelPaint)
+            return
+        }
+
+        val maxRows = ((availH / (48f * s)).toInt()).coerceIn(2, 6)
+        val shown = z.missingSigns.take(maxRows)
+        val rowGap = 6f * s
+        val rowH = ((availH - rowGap * (shown.size - 1)) / shown.size).coerceIn(38f * s, 68f * s)
+
+        shown.forEachIndexed { idx, item ->
+            val ry = listTop + idx * (rowH + rowGap)
+            rectF.set(x + pad * 0.7f, ry, x + w - pad * 0.7f, ry + rowH)
+            fillPaint.color = Color.rgb(15, 23, 36)
+            canvas.drawRoundRect(rectF, 8f * s, 8f * s, fillPaint)
+            strokePaint.color = cardBorder
+            strokePaint.strokeWidth = 1.2f * s
+            canvas.drawRoundRect(rectF, 8f * s, 8f * s, strokePaint)
+
+            // Mini yellow-bordered US speed limit badge
+            val signH = (rowH - 10f * s).coerceIn(28f * s, 44f * s)
+            val signW = signH * 0.92f
+            val sx = rectF.left + 8f * s
+            val sy = ry + (rowH - signH) * 0.5f
+            val signRect = RectF(sx, sy, sx + signW, sy + signH)
+            fillPaint.color = Color.rgb(248, 250, 252)
+            canvas.drawRoundRect(signRect, 5f * s, 5f * s, fillPaint)
+            strokePaint.color = amber
+            strokePaint.strokeWidth = 2.2f * s
+            canvas.drawRoundRect(signRect, 5f * s, 5f * s, strokePaint)
+            textPaint.color = Color.rgb(15, 23, 42)
+            textPaint.textSize = (signH * 0.54f).coerceIn(14f * s, 23f * s)
+            textPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("${item.mph}", signRect.centerX(), signRect.centerY() + textPaint.textSize * 0.35f, textPaint)
+
+            val tx = signRect.right + 10f * s
+            val rRight = rectF.right - 10f * s
+            val tagText = if (item.osmMph > 0) "OSM ${item.osmMph}" else "MISSING"
+            labelPaint.color = if (item.osmMph > 0) orange else amber
+            labelPaint.textSize = 14f * s
+            labelPaint.textAlign = Paint.Align.RIGHT
+            val tagW = labelPaint.measureText(tagText) + 10f * s
+            canvas.drawText(tagText, rRight, ry + rowH * 0.45f, labelPaint)
+
+            textPaint.color = textPrimary
+            textPaint.textSize = 16.5f * s
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(trimToWidth(item.road.ifBlank { "Unnamed road" }, (rRight - tx - tagW).coerceAtLeast(60f), textPaint), tx, ry + rowH * 0.45f, textPaint)
+
+            val confPct = (item.conf * 100f).roundToInt()
+            val sub = "${item.ts}  •  ${item.frames}f ${confPct}%"
+            labelPaint.color = textMuted
+            labelPaint.textSize = 13.5f * s
+            labelPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(trimToWidth(sub, (rRight - tx).coerceAtLeast(80f), labelPaint), tx, ry + rowH * 0.82f, labelPaint)
+        }
     }
 
     private fun trimToWidth(text: String, maxW: Float, paint: Paint): String {
