@@ -73,4 +73,36 @@ class MapsNavParserTest {
         assertNotNull(parsed)
         assertEquals("roundabout", parsed!!.maneuver)
     }
+
+    @Test
+    fun takeTheRampClassifiesAsRampRightAndMergeStaysStraight() {
+        val ramp = MapsNavParser.parseFields(
+            title = "0.3 mi",
+            text = "Take the ramp to Wilder",
+            subText = "35 min · 22 mi · Arrive 3:03 PM"
+        )
+        assertNotNull(ramp)
+        assertEquals("ramp_right", ramp!!.maneuver)
+
+        val merge = MapsNavParser.parseFields(
+            title = "0.1 mi",
+            text = "Merge onto I-91 S",
+            subText = "35 min · 22 mi · Arrive 3:03 PM"
+        )
+        assertNotNull(merge)
+        assertEquals("straight", merge!!.maneuver)
+        assertEquals("I-91 S", merge.road)
+    }
+
+    @Test
+    fun roadExtractionPrefersOntoOverOnTheRight() {
+        val parsed = MapsNavParser.parseFields(
+            title = "10 mi",
+            text = "Turn right after Maplefields (on the right) onto Pleasant St",
+            subText = "20 min · 12 mi · Arrive 3:03 PM"
+        )
+        assertNotNull(parsed)
+        assertEquals("turn_right", parsed!!.maneuver)
+        assertEquals("Pleasant St", parsed.road)
+    }
 }

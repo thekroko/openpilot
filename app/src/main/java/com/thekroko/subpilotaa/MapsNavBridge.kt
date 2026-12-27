@@ -19,12 +19,19 @@ object MapsNavParser {
         """(\d+(?:\.\d+)?)\s*(mi|miles?|ft|feet|yd|yds|yards?|km|m)\b""",
         Pattern.CASE_INSENSITIVE
     )
-    private val ROAD_REGEX = Pattern.compile(
-        """\b(?:onto|toward|towards|on)\s+([A-Za-z0-9 .'\-/]{2,42})""",
+    private val ROAD_PRIMARY_REGEX = Pattern.compile(
+        """\b(?:onto|toward|towards)\s+([A-Za-z0-9 .'\-/]{2,42})""",
+        Pattern.CASE_INSENSITIVE
+    )
+    private val ROAD_FALLBACK_REGEX = Pattern.compile(
+        """\bon\s+(?!the\s+(?:left|right)\b)([A-Za-z0-9 .'\-/]{2,42})""",
         Pattern.CASE_INSENSITIVE
     )
     private val EXIT_REGEX = Pattern.compile(
         """(?i)(?:^|\b)exit(?:\s+(?:\d+[a-z]?|onto|toward|towards|for|to|at)\b|\s*[-–—:])"""
+    )
+    private val RAMP_REGEX = Pattern.compile(
+        """(?i)\b(?:take\s+(?:the\s+)?ramp|ramp\s+(?:to|onto|for|toward|towards))\b"""
     )
     private val ETA_LINE_REGEX = Pattern.compile(
         """(?i)(?:\barrive\s+\d{1,2}:\d{2}\b|\b\d{1,2}:\d{2}\s*(?:am|pm)?\s*eta\b|\b\d+\s*(?:hr|hrs|hour|hours|min)\b.*\b\d+(?:\.\d+)?\s*(?:mi|km)\b)"""
@@ -85,7 +92,7 @@ object MapsNavParser {
             s.contains("roundabout") || s.contains("traffic circle") || s.contains("rotary") -> "roundabout"
             (s.contains("exit") || s.contains("ramp") || s.contains("merge")) && s.contains("left") -> "ramp_left"
             (s.contains("exit") || s.contains("ramp") || s.contains("merge")) && s.contains("right") -> "ramp_right"
-            s.contains("take exit") || s.contains("take the exit") || EXIT_REGEX.matcher(primary).find() -> "ramp_right"
+            s.contains("take exit") || s.contains("take the exit") || EXIT_REGEX.matcher(primary).find() || RAMP_REGEX.matcher(primary).find() -> "ramp_right"
             s.contains("keep left") || s.contains("slight left") || s.contains("bear left") || s.contains("stay left") -> "keep_left"
             s.contains("keep right") || s.contains("slight right") || s.contains("bear right") || s.contains("stay right") -> "keep_right"
             s.contains("turn left") || s.contains("sharp left") || s.contains("left onto") || s.contains("left toward") -> "turn_left"
@@ -99,9 +106,11 @@ object MapsNavParser {
 
     fun extractRoad(instruction: String): String {
         val primary = THEN_SPLIT_REGEX.split(instruction, 2).firstOrNull()?.trim().orEmpty().ifBlank { instruction }
-        val m = ROAD_REGEX.matcher(primary)
-        if (m.find()) {
-            return (m.group(1) ?: "").trim().trimEnd('.', ',', ';').take(44)
+        for (pat in listOf(ROAD_PRIMARY_REGEX, ROAD_FALLBACK_REGEX)) {
+            val m = pat.matcher(primary)
+            if (m.find()) {
+                return (m.group(1) ?: "").trim().trimEnd('.', ',', ';', ')').take(44)
+            }
         }
         return ""
     }
