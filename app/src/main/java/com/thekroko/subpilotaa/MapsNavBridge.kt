@@ -23,6 +23,16 @@ object MapsNavParser {
         """\b(?:onto|toward|towards|on)\s+([A-Za-z0-9 .'\-/]{2,42})""",
         Pattern.CASE_INSENSITIVE
     )
+    private val EXIT_REGEX = Pattern.compile(
+        """(?i)(?:^|\b)exit(?:\s+(?:\d+[a-z]?|onto|toward|towards|for|to|at)\b|\s*[-–—:])"""
+    )
+    private val ETA_LINE_REGEX = Pattern.compile(
+        """(?i)(?:\barrive\s+\d{1,2}:\d{2}\b|\b\d{1,2}:\d{2}\s*(?:am|pm)?\s*eta\b|\b\d+\s*(?:hr|hrs|hour|hours|min)\b.*\b\d+(?:\.\d+)?\s*(?:mi|km)\b)"""
+    )
+    private val ETA_SUFFIX_REGEX = Pattern.compile(
+        """(?i)\s*(?:·|\||—|-)\s*(?:arrive\s+\d{1,2}:\d{2}|\d{1,2}:\d{2}\s*(?:am|pm)?\s*eta|\d+\s*(?:hr|hrs|min)\b).*$"""
+    )
+    private val THEN_SPLIT_REGEX = Pattern.compile("""(?i)\s*(?:·|\||,|;)?\s*\bthen\b""")
 
     data class ParsedManeuver(
         val active: Boolean,
@@ -58,62 +68,96 @@ object MapsNavParser {
         }
     }
 
-    fun classifyManeuver(combined: String): String {
-        val s = combined.lowercase(Locale.US)
+    private fun cleanInstructionField(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        if (ETA_LINE_REGEX.matcher(trimmed).find() && !trimmed.contains("turn", ignoreCase = true) && !trimmed.contains("exit", ignoreCase = true)) {
+            return ""
+        }
+        return ETA_SUFFIX_REGEX.matcher(trimmed).replaceAll("").trim()
+    }
+
+    fun classifyManeuver(instruction: String): String {
+        val primary = THEN_SPLIT_REGEX.split(instruction, 2).firstOrNull()?.trim().orEmpty().ifBlank { instruction }
+        val s = primary.lowercase(Locale.US)
         return when {
             s.contains("u-turn") || s.contains("u turn") -> "uturn"
             s.contains("roundabout") || s.contains("traffic circle") || s.contains("rotary") -> "roundabout"
             (s.contains("exit") || s.contains("ramp") || s.contains("merge")) && s.contains("left") -> "ramp_left"
             (s.contains("exit") || s.contains("ramp") || s.contains("merge")) && s.contains("right") -> "ramp_right"
-            s.contains("take exit") || s.contains("take the exit") -> "ramp_right"
+            s.contains("take exit") || s.contains("take the exit") || EXIT_REGEX.matcher(primary).find() -> "ramp_right"
             s.contains("keep left") || s.contains("slight left") || s.contains("bear left") || s.contains("stay left") -> "keep_left"
             s.contains("keep right") || s.contains("slight right") || s.contains("bear right") || s.contains("stay right") -> "keep_right"
             s.contains("turn left") || s.contains("sharp left") || s.contains("left onto") || s.contains("left toward") -> "turn_left"
             s.contains("turn right") || s.contains("sharp right") || s.contains("right onto") || s.contains("right toward") -> "turn_right"
-            s.contains("arrive") || s.contains("destination") -> "arrive"
+            s.contains("arrive at") || s.contains("arriving at") || s.contains("your destination") ||
+                s.contains("destination is") || s.contains("destination on") || s.contains("you have arrived") -> "arrive"
             s.contains("continue") || s.contains("head ") || s.contains("straight") -> "straight"
             else -> "straight"
         }
     }
 
-    fun extractRoad(combined: String): String {
-        val m = ROAD_REGEX.matcher(combined)
+    fun extractRoad(instruction: String): String {
+        val primary = THEN_SPLIT_REGEX.split(instruction, 2).firstOrNull()?.trim().orEmpty().ifBlank { instruction }
+        val m = ROAD_REGEX.matcher(primary)
         if (m.find()) {
             return (m.group(1) ?: "").trim().trimEnd('.', ',', ';').take(44)
         }
         return ""
     }
 
-    fun parseNotification(sbn: StatusBarNotification): ParsedManeuver? {
-        val notif = sbn.notification ?: return null
-        val extras = notif.extras ?: return null
-        val parts = mutableListOf<String>()
-
-        fun addSeq(cs: CharSequence?) {
-            val txt = cs?.toString()?.trim()
-            if (!txt.isNullOrBlank()) parts.add(txt)
+    fun parseFields(
+        title: String?,
+        text: String?,
+        subText: String? = null,
+        bigText: String? = null,
+        textLines: List<String> = emptyList()
+    ): ParsedManeuver? {
+        // Deliberately exclude subText (Google Maps puts "45 min · 32 mi · Arrive 12:30 PM" there).
+        val titleClean = cleanInstructionField(title)
+        val textClean = cleanInstructionField(text)
+        val bigClean = cleanInstructionField(bigText)
+        val parts = LinkedHashSet<String>()
+        if (titleClean.isNotBlank()) parts.add(titleClean)
+        if (textClean.isNotBlank()) parts.add(textClean)
+        if (bigClean.isNotBlank()) parts.add(bigClean)
+        for (ln in textLines) {
+            val cleaned = cleanInstructionField(ln)
+            if (cleaned.isNotBlank()) parts.add(cleaned)
         }
-        addSeq(extras.getCharSequence(Notification.EXTRA_TITLE))
-        addSeq(extras.getCharSequence(Notification.EXTRA_TEXT))
-        addSeq(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))
-        addSeq(extras.getCharSequence(Notification.EXTRA_BIG_TEXT))
-        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        if (lines != null) {
-            for (ln in lines) addSeq(ln)
-        }
 
-        val combined = parts.joinToString(" · ")
-        if (combined.isBlank()) return null
+        val instruction = parts.joinToString(" · ")
+        if (instruction.isBlank()) return null
 
-        val distM = parseDistanceMeters(combined) ?: return null
-        val maneuver = classifyManeuver(combined)
-        val road = extractRoad(combined)
+        // Prefer live step distance from title/text before falling back to bigText/lines
+        val distM = parseDistanceMeters(titleClean)
+            ?: parseDistanceMeters(textClean)
+            ?: parseDistanceMeters(bigClean)
+            ?: parseDistanceMeters(instruction)
+            ?: return null
+        val maneuver = classifyManeuver(instruction)
+        val road = extractRoad(instruction)
         return ParsedManeuver(
             active = true,
             maneuver = maneuver,
             distM = distM,
             road = road,
-            text = combined.take(80)
+            text = instruction.take(80)
+        )
+    }
+
+    fun parseNotification(sbn: StatusBarNotification): ParsedManeuver? {
+        val notif = sbn.notification ?: return null
+        val extras = notif.extras ?: return null
+        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString() }
+            ?: emptyList()
+        return parseFields(
+            title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+            bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+            textLines = lines
         )
     }
 

@@ -45,7 +45,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.AA_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.AA_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.AA_KEY_PASSWORD }}
-        run: gradle assembleDebug bundleRelease --stacktrace
+        run: gradle testDebugUnitTest assembleDebug bundleRelease --stacktrace
 
       - name: Upload Build Artifacts (AAB + APK)
         uses: actions/upload-artifact@v4

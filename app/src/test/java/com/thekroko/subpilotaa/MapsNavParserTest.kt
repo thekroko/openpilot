@@ -1,0 +1,76 @@
+package com.thekroko.subpilotaa
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class MapsNavParserTest {
+
+    @Test
+    fun etaArriveInSubTextDoesNotTriggerArriveManeuver() {
+        val parsed = MapsNavParser.parseFields(
+            title = "2.4 mi",
+            text = "Continue on U.S. Route 4",
+            subText = "45 min · 32 mi · Arrive 12:30 PM"
+        )
+        assertNotNull(parsed)
+        assertEquals("straight", parsed!!.maneuver)
+        assertEquals(2.4 * 1609.344, parsed.distM, 1.0)
+    }
+
+    @Test
+    fun earlyHighwayExitBannerClassifiesAsRampRight() {
+        val parsed = MapsNavParser.parseFields(
+            title = "0.4 mi",
+            text = "Exit 10 toward Main St",
+            subText = "12 min · 8.1 mi · Arrive 12:28 PM"
+        )
+        assertNotNull(parsed)
+        assertEquals("ramp_right", parsed!!.maneuver)
+        assertEquals(0.4 * 1609.344, parsed.distM, 1.0)
+        assertEquals("Main St", parsed.road)
+    }
+
+    @Test
+    fun leftExitClassifiesAsRampLeft() {
+        val parsed = MapsNavParser.parseFields(
+            title = "0.3 mi",
+            text = "Exit 10B on the left toward I-91 N",
+            subText = "15 min · 10 mi · Arrive 12:30 PM"
+        )
+        assertNotNull(parsed)
+        assertEquals("ramp_left", parsed!!.maneuver)
+    }
+
+    @Test
+    fun primaryClauseBeforeThenWins() {
+        val parsed = MapsNavParser.parseFields(
+            title = "0.3 mi",
+            text = "Exit 10 toward Main St · Then turn left onto Main St"
+        )
+        assertNotNull(parsed)
+        assertEquals("ramp_right", parsed!!.maneuver)
+    }
+
+    @Test
+    fun explicitArrivalPhraseStillMatchesArrive() {
+        val parsed = MapsNavParser.parseFields(
+            title = "200 ft",
+            text = "Arrive at Home on the right",
+            subText = "1 min · 200 ft · Arrive 12:30 PM"
+        )
+        assertNotNull(parsed)
+        assertEquals("arrive", parsed!!.maneuver)
+        assertEquals(200.0 * 0.3048, parsed.distM, 0.5)
+    }
+
+    @Test
+    fun roundaboutTakesPriorityOverExitWord() {
+        val parsed = MapsNavParser.parseFields(
+            title = "500 ft",
+            text = "At the roundabout, take the 2nd exit onto US-4"
+        )
+        assertNotNull(parsed)
+        assertEquals("roundabout", parsed!!.maneuver)
+    }
+}
