@@ -21,8 +21,13 @@ import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
 import androidx.car.app.model.CarColor
 import androidx.car.app.model.CarIcon
+import androidx.car.app.model.Header
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
 import androidx.car.app.model.Template
-import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.MapController
+import androidx.car.app.navigation.model.MapWithContentTemplate
 import androidx.car.app.validation.HostValidator
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -213,7 +218,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     ip = TelemetryClient.activeIp,
                     history = TelemetryClient.history.snapshot(),
                     density = density,
-                    showInlineTabs = true,
+                    showInlineTabs = false,
                     home1 = SavedPlacesStore.getHome(carContext, 1),
                     home2 = SavedPlacesStore.getHome(carContext, 2)
                 )
@@ -229,36 +234,68 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         }
     }
 
-    override fun onGetTemplate(): Template {
-        // Minimal 1-icon ActionStrip (required by NavigationTemplate) stays compact in top-right;
-        // primary navigation uses our always-visible inline header pills + left/right swipe.
-        val tabIconRes = when (activeTab) {
-            DashboardTab.COMMA -> R.drawable.ic_tab_comma
-            DashboardTab.CAR -> R.drawable.ic_tab_car
-            DashboardTab.TUNE -> R.drawable.ic_tab_tune
-            DashboardTab.NAV -> R.drawable.ic_tab_nav
-        }
-        val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, tabIconRes))
-            .setTint(CarColor.BLUE)
+    private fun buildTabRow(tab: DashboardTab, subtitle: String, iconRes: Int): Row {
+        val selected = activeTab == tab
+        val icon = CarIcon.Builder(IconCompat.createWithResource(carContext, iconRes))
+            .setTint(if (selected) CarColor.BLUE else CarColor.DEFAULT)
             .build()
-        val strip = ActionStrip.Builder()
-            .addAction(
-                Action.Builder()
-                    .setIcon(icon)
-                    .setOnClickListener { selectTab(activeTab.next()) }
+        val title = if (selected) "● ${tab.label}" else tab.label
+        return Row.Builder()
+            .setTitle(title)
+            .addText(subtitle)
+            .setImage(icon, Row.IMAGE_TYPE_ICON)
+            .setOnClickListener { selectTab(tab) }
+            .build()
+    }
+
+    override fun onGetTemplate(): Template {
+        // Using CATEGORY_POI + MapWithContentTemplate lets Google Maps stay actively navigating
+        // while subpilot AA is open (Android Auto only kicks Google Maps out for CATEGORY_NAVIGATION apps).
+        val listBuilder = ItemList.Builder()
+            .addItem(buildTabRow(DashboardTab.COMMA, "Throttle • Brake • Blendful", R.drawable.ic_tab_comma))
+            .addItem(buildTabRow(DashboardTab.CAR, "Temps • RPM • CVT", R.drawable.ic_tab_car))
+            .addItem(buildTabRow(DashboardTab.TUNE, "Torque • Cam • Health", R.drawable.ic_tab_tune))
+            .addItem(buildTabRow(DashboardTab.NAV, "Live Maps Bridge", R.drawable.ic_tab_nav))
+
+        val home1 = SavedPlacesStore.getHome(carContext, 1)
+        if (home1 != null) {
+            listBuilder.addItem(
+                Row.Builder()
+                    .setTitle("Go: ${home1.label}")
+                    .addText("Send to C4 + Maps")
+                    .setOnClickListener { launchSavedHome(1) }
                     .build()
             )
+        }
+        val home2 = SavedPlacesStore.getHome(carContext, 2)
+        if (home2 != null) {
+            listBuilder.addItem(
+                Row.Builder()
+                    .setTitle("Go: ${home2.label}")
+                    .addText("Send to C4 + Maps")
+                    .setOnClickListener { launchSavedHome(2) }
+                    .build()
+            )
+        }
+
+        val contentTemplate = ListTemplate.Builder()
+            .setHeader(Header.Builder().setTitle("subpilot").build())
+            .setSingleList(listBuilder.build())
             .build()
 
-        // Including Action.PAN in setMapActionStrip unlocks onScroll/onFling swipe gestures on Android Auto
-        // (on touchscreen head units like the 2020 Ascent, AA hides the PAN button while dispatching swipes).
-        val mapStrip = ActionStrip.Builder()
-            .addAction(Action.PAN)
+        // Action.PAN in MapController unlocks horizontal swipe gestures on the custom right Canvas
+        val mapController = MapController.Builder()
+            .setMapActionStrip(
+                ActionStrip.Builder()
+                    .addAction(Action.PAN)
+                    .build()
+            )
+            .setPanModeListener { }
             .build()
 
-        return NavigationTemplate.Builder()
-            .setActionStrip(strip)
-            .setMapActionStrip(mapStrip)
+        return MapWithContentTemplate.Builder()
+            .setContentTemplate(contentTemplate)
+            .setMapController(mapController)
             .build()
     }
 }
