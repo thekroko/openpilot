@@ -286,6 +286,34 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             .setSingleList(listBuilder.build())
             .build()
 
+        // Always-available 1-tap Mark Event button in top-right ActionStrip (visible on every tab)
+        val markIcon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_mark_event))
+            .setTint(CarColor.YELLOW)
+            .build()
+        val actionStrip = ActionStrip.Builder()
+            .addAction(
+                Action.Builder()
+                    .setTitle("Mark")
+                    .setIcon(markIcon)
+                    .setOnClickListener {
+                        if (TelemetryClient.markEvent("aa")) {
+                            CarToast.makeText(
+                                carContext,
+                                "Marked event #${TelemetryClient.eventMarkCount} on Comma 4",
+                                CarToast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            CarToast.makeText(
+                                carContext,
+                                "Not connected to Comma 4",
+                                CarToast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .build()
+            )
+            .build()
+
         // Action.PAN in MapController unlocks horizontal swipe gestures on the custom right Canvas
         val mapController = MapController.Builder()
             .setMapActionStrip(
@@ -298,6 +326,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
 
         return MapWithContentTemplate.Builder()
             .setContentTemplate(contentTemplate)
+            .setActionStrip(actionStrip)
             .setMapController(mapController)
             .build()
     }

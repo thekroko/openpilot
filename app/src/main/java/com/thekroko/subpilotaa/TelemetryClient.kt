@@ -70,6 +70,10 @@ object TelemetryClient {
         private set
     @Volatile var pendingDestSent: Boolean = false
         private set
+    @Volatile var eventMarkCount: Int = 0
+        private set
+    @Volatile var lastEventMarkMs: Long = 0L
+        private set
 
     private var activeNavManeuverJson: String? = null
     private var activeNavIsActive: Boolean = false
@@ -186,6 +190,22 @@ object TelemetryClient {
         pendingDestSent = false
         sendText("{\"type\":\"nav_destination\",\"clear\":true}")
         notifyListeners()
+    }
+
+    fun markEvent(source: String = "aa", note: String = "driver_mark"): Boolean {
+        val payload = JSONObject().apply {
+            put("type", "mark_event")
+            put("wall", System.currentTimeMillis() / 1000.0)
+            put("source", source)
+            put("note", note)
+        }.toString()
+        val ok = sendText(payload)
+        if (ok) {
+            eventMarkCount++
+            lastEventMarkMs = android.os.SystemClock.elapsedRealtime()
+            notifyListeners()
+        }
+        return ok
     }
 
     fun initAndStart(context: Context) {

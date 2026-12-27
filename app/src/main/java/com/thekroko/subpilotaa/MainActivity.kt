@@ -135,10 +135,29 @@ class MainActivity : AppCompatActivity() {
         home2Btn = Button(this).apply {
             setOnClickListener { onHomeButtonClick(2) }
             setOnLongClickListener { showEditHomeDialog(2); true }
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * d).toInt()
+            }
+        }
+        val markBtn = Button(this).apply {
+            text = "★ Mark"
+            setTextColor(Color.rgb(15, 23, 42))
+            setBackgroundColor(Color.rgb(250, 204, 21))
+            setOnClickListener {
+                if (TelemetryClient.markEvent("phone")) {
+                    Toast.makeText(this@MainActivity, "Marked event #${TelemetryClient.eventMarkCount} on Comma 4", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Not connected to Comma 4", Toast.LENGTH_SHORT).show()
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         homeBar.addView(home1Btn)
         homeBar.addView(home2Btn)
+        homeBar.addView(markBtn)
         updateHomeButtons()
         root.addView(homeBar)
 
