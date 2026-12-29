@@ -157,5 +157,12 @@ class MapsNavParserTest {
         assertEquals(ActiveAlertKind.CVT_HOT, resolveActiveAlert(base.copy(car = base.car.copy(cvtF = 215f), comma = base.comma.copy(steerSat = false))).kind)
         assertEquals(ActiveAlertKind.OIL_HOT, resolveActiveAlert(base.copy(car = base.car.copy(oilF = 235f), comma = base.comma.copy(steerSat = false))).kind)
         assertEquals(ActiveAlertKind.NONE, resolveActiveAlert(base.copy(comma = base.comma.copy(steerSat = false))).kind)
+
+        // Verify backward timestamp jump (Comma 4 reboot) resets TripTracker and ThermalHistory cleanly
+        val afterReboot = base.copy(t = 1.0, car = CarTelemetry(vMph = 10f, cvtF = 90f, oilF = 95f), comma = CommaTelemetry(longActive = false, bfTrust = 0f))
+        tracker.record(afterReboot)
+        thermal.pushIfDue(afterReboot)
+        assertEquals(0, tracker.snapshot().longPct)
+        assertEquals(1, thermal.snapshot().size)
     }
 }

@@ -1526,8 +1526,9 @@ class DashboardRenderer {
         rectF.set(lx, barY, lx + barW * (cur.tune.calPerc / 100f).coerceIn(0f, 1f), barY + barH)
         canvas.drawRoundRect(rectF, 3f * s, 3f * s, fillPaint)
 
-        val kvTop = barY + 20f * s
-        val kvStep = ((trqH - (kvTop - leftY) - 4f * s) / 4f).coerceAtLeast(20f * s)
+        val kvTop = barY + 18f * s
+        val kvStep = ((trqH - (kvTop - leftY) - 4f * s) / 4f).coerceAtLeast(18f * s)
+        val rowScale = (kvStep / 33f).coerceIn(0.56f * s, 0.90f * s)
         val dLaf = cur.tune.laf - cur.tune.stockLaf
         val dFric = cur.tune.fric - cur.tune.stockFric
         val dDelay = cur.tune.latDelay - cur.tune.stockDelay
@@ -1536,25 +1537,25 @@ class DashboardRenderer {
             canvas, lx, kvTop, barW, "LAF",
             String.format("%.3f", cur.tune.laf),
             String.format("stk %.2f (%+.2f)", cur.tune.stockLaf, dLaf),
-            cyan, if (abs(dLaf) > 0.35f) amber else green, s * 0.90f
+            cyan, if (abs(dLaf) > 0.35f) amber else green, rowScale
         )
         drawTorqueCompareRow(
             canvas, lx, kvTop + kvStep, barW, "Friction",
             String.format("%.3f", cur.tune.fric),
             String.format("stk %.2f (%+.3f)", cur.tune.stockFric, dFric),
-            textPrimary, if (abs(dFric) > 0.05f) amber else green, s * 0.90f
+            textPrimary, if (abs(dFric) > 0.05f) amber else green, rowScale
         )
         drawTorqueCompareRow(
             canvas, lx, kvTop + kvStep * 2f, barW, "Offset",
             String.format("%+.3f", cur.tune.off),
             "stk 0.00",
-            textPrimary, if (abs(cur.tune.off) > 0.50f) amber else textMuted, s * 0.90f
+            textPrimary, if (abs(cur.tune.off) > 0.50f) amber else textMuted, rowScale
         )
         drawTorqueCompareRow(
             canvas, lx, kvTop + kvStep * 3f, barW, "Delay",
             String.format("%.3fs", cur.tune.latDelay),
             String.format("stk %.2fs (%+.2f)", cur.tune.stockDelay, dDelay),
-            amber, textMuted, s * 0.90f
+            amber, textMuted, rowScale
         )
 
         // Left Bottom: Live Steering Effort & Lat Accel Tracking
@@ -1610,14 +1611,14 @@ class DashboardRenderer {
         textPaint.textAlign = Paint.Align.LEFT
         canvas.drawText("COMMA 4 & LEAD", rx + 12f * s, devY + 20f * s, textPaint)
         val leadStr = if (cur.comma.lead) String.format("%.0fm/%.1fs", cur.comma.leadM, cur.comma.leadS) else "Clear"
-        val devRowY = devY + devH - 12f * s
-        labelPaint.textSize = 14.5f * s
+        val devRowY = devY + devH - 11f * s
+        labelPaint.textSize = 14f * s
         labelPaint.textAlign = Paint.Align.LEFT
         labelPaint.color = if (cur.comma.lead && cur.comma.leadS in 0.1f..1.5f) amber else textPrimary
-        canvas.drawText("Lead $leadStr", rx + 12f * s, devRowY, labelPaint)
+        canvas.drawText(leadStr, rx + 12f * s, devRowY, labelPaint)
         labelPaint.textAlign = Paint.Align.CENTER
         labelPaint.color = if (cur.tune.cpuC >= 80f) red else if (cur.tune.cpuC >= 68f) amber else green
-        canvas.drawText(String.format("%.0f°C %d%%", cur.tune.cpuC, cur.tune.fanPct), rx + rightW * 0.54f, devRowY, labelPaint)
+        canvas.drawText(String.format("%.0f°C %d%%", cur.tune.cpuC, cur.tune.fanPct), rx + rightW * 0.56f, devRowY, labelPaint)
         labelPaint.textAlign = Paint.Align.RIGHT
         labelPaint.color = if (cur.tune.battV in 0.1f..12.1f) red else green
         canvas.drawText(String.format("%.1fV", cur.tune.battV), rx + rightW - 12f * s, devRowY, labelPaint)
@@ -1641,15 +1642,15 @@ class DashboardRenderer {
         val innerW = w - pad * 2f
 
         textPaint.color = textPrimary
-        textPaint.textSize = 15f * s
+        textPaint.textSize = 14.5f * s
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("STEER TRACKING", x + pad, y + 20f * s, textPaint)
+        canvas.drawText("STEER TRACK", x + pad, y + 20f * s, textPaint)
 
         val latErr = comma.actLat - comma.desLat
         textPaint.color = if (comma.steerSat) red else if (abs(latErr) > 0.35f) amber else cyan
-        textPaint.textSize = 14f * s
+        textPaint.textSize = 13.5f * s
         textPaint.textAlign = Paint.Align.RIGHT
-        val statTxt = if (comma.steerSat) "SATURATED" else String.format("Δ%+.2f m/s² • Trq %.0f%%", latErr, comma.steerTrq)
+        val statTxt = if (comma.steerSat) "SATURATED" else String.format("Δ%+.2f • %.0f%%", latErr, comma.steerTrq)
         canvas.drawText(statTxt, x + w - pad, y + 20f * s, textPaint)
 
         // Bar 1: Desired (amber marker) vs Actual (cyan fill) Lat Accel (-2.6..+2.6 m/s²)
@@ -1725,14 +1726,15 @@ class DashboardRenderer {
         labelPaint.color = violet
         canvas.drawText("Blendful ${trip.blendfulPct}%", x + w - pad, row1Y, labelPaint)
 
+        labelPaint.textSize = 13.5f * s
         labelPaint.textAlign = Paint.Align.LEFT
         labelPaint.color = if (trip.steerSatCount > 0) amber else green
-        canvas.drawText(String.format("Max %.2fG • Sat %d", trip.peakLatG, trip.steerSatCount), x + pad, row2Y, labelPaint)
+        canvas.drawText(String.format("%.2fG • %d sat", trip.peakLatG, trip.steerSatCount), x + pad, row2Y, labelPaint)
         labelPaint.textAlign = Paint.Align.RIGHT
         val peakCvt = trip.peakCvtF?.let { "${it.roundToInt()}°" } ?: "--"
         val peakOil = trip.peakOilF?.let { "${it.roundToInt()}°" } ?: "--"
         labelPaint.color = textMuted
-        canvas.drawText("CVT $peakCvt Oil $peakOil", x + w - pad, row2Y, labelPaint)
+        canvas.drawText("C$peakCvt O$peakOil", x + w - pad, row2Y, labelPaint)
     }
 
     private fun drawMirrorToggleBar(

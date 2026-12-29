@@ -72,14 +72,17 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     private var lastScrollEventMs: Long = 0L
     private var lastSwipeSwitchMs: Long = 0L
     private var lastSnoozeBtnVisible: Boolean = false
+    private var lastSnoozeInvalidateMs: Long = 0L
 
     private val renderTick = object : Runnable {
         override fun run() {
             if (!isResumed) return
             val latestZones = TelemetryClient.history.latest()?.zones
             val snoozeVis = latestZones != null && latestZones.enabled && latestZones.activeName.isNotBlank() && !latestZones.snoozed
-            if (snoozeVis != lastSnoozeBtnVisible) {
+            val nowMs = SystemClock.uptimeMillis()
+            if (snoozeVis != lastSnoozeBtnVisible && (nowMs - lastSnoozeInvalidateMs) >= 1500L) {
                 lastSnoozeBtnVisible = snoozeVis
+                lastSnoozeInvalidateMs = nowMs
                 invalidate()
             }
             drawFrame()
@@ -165,8 +168,9 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
         }
         if (activeTab == DashboardTab.ZONES && renderer.hitTestZonesSnooze(x, y)) {
             val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
+            val label = zName.ifBlank { "strict zone" }
             if (TelemetryClient.snoozeStrictZone(zName)) {
-                CarToast.makeText(carContext, "Snoozed $zName for this pass", CarToast.LENGTH_SHORT).show()
+                CarToast.makeText(carContext, "Snoozed $label for this pass", CarToast.LENGTH_SHORT).show()
             } else {
                 CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
             }
@@ -373,8 +377,9 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     .setIcon(snoozeIcon)
                     .setOnClickListener {
                         val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
+                        val label = zName.ifBlank { "strict zone" }
                         if (TelemetryClient.snoozeStrictZone(zName)) {
-                            CarToast.makeText(carContext, "Snoozed $zName for this pass", CarToast.LENGTH_SHORT).show()
+                            CarToast.makeText(carContext, "Snoozed $label for this pass", CarToast.LENGTH_SHORT).show()
                         } else {
                             CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
                         }
