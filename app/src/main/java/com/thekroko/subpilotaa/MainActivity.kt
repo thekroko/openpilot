@@ -425,6 +425,36 @@ class DashboardPreviewView(context: Context) : View(context) {
                     onSwipeTab?.invoke(if (dx < 0f) 1 else -1)
                     return true
                 }
+                if (kotlin.math.abs(dx) < 24f && kotlin.math.abs(dy) < 24f) {
+                    if (activeTab == DashboardTab.TUNE) {
+                        val key = renderer.hitTestToggle(event.x, event.y)
+                        if (key != null) {
+                            val cur = TelemetryClient.history.latest()?.toggles ?: TogglesTelemetry()
+                            val nextVal = when (key) {
+                                "strict_zones" -> !cur.strictZones
+                                "scc_map" -> !cur.sccMap
+                                "scc_vision" -> !cur.sccVision
+                                "cam_signs" -> !cur.camSigns
+                                else -> false
+                            }
+                            if (TelemetryClient.setToggle(key, nextVal)) {
+                                Toast.makeText(context, "$key → ${if (nextVal) "ON" else "OFF"}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Not connected to Comma 4", Toast.LENGTH_SHORT).show()
+                            }
+                            return true
+                        }
+                    }
+                    if (activeTab == DashboardTab.ZONES && renderer.hitTestZonesSnooze(event.x, event.y)) {
+                        val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
+                        if (TelemetryClient.snoozeStrictZone(zName)) {
+                            Toast.makeText(context, "Snoozed $zName for this pass", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Not connected to Comma 4", Toast.LENGTH_SHORT).show()
+                        }
+                        return true
+                    }
+                }
             }
         }
         return super.onTouchEvent(event)
@@ -443,7 +473,10 @@ class DashboardPreviewView(context: Context) : View(context) {
             density = resources.displayMetrics.density,
             showInlineTabs = false,
             home1 = SavedPlacesStore.getHome(context, 1),
-            home2 = SavedPlacesStore.getHome(context, 2)
+            home2 = SavedPlacesStore.getHome(context, 2),
+            thermalHistory = TelemetryClient.thermalHistory.snapshot(),
+            trip = TelemetryClient.tripTracker.snapshot(),
+            eventMarks = TelemetryClient.eventMarkCount
         )
     }
 }

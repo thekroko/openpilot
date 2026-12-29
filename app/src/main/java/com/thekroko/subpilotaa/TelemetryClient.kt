@@ -36,6 +36,8 @@ object TelemetryClient {
     private val started = AtomicBoolean(false)
 
     val history = TelemetryHistory(300)
+    val thermalHistory = ThermalHistory(200, 5.0)
+    val tripTracker = TripTracker()
     private val demoGen = DemoTelemetryGenerator()
 
     @Volatile var status: ConnectionStatus = ConnectionStatus.DISCONNECTED
@@ -100,7 +102,10 @@ object TelemetryClient {
     private val demoRunnable = object : Runnable {
         override fun run() {
             if (!demoMode) return
-            history.push(demoGen.nextFrame())
+            val f = demoGen.nextFrame()
+            history.push(f)
+            thermalHistory.pushIfDue(f)
+            tripTracker.record(f)
             notifyListeners()
             mainHandler.postDelayed(this, 100L)
         }
@@ -206,6 +211,24 @@ object TelemetryClient {
             notifyListeners()
         }
         return ok
+    }
+
+    fun snoozeStrictZone(zoneName: String = "", durationS: Int = 300): Boolean {
+        val payload = JSONObject().apply {
+            put("type", "snooze_strict_zone")
+            if (zoneName.isNotBlank()) put("name", zoneName)
+            put("duration_s", durationS)
+        }.toString()
+        return sendText(payload)
+    }
+
+    fun setToggle(key: String, value: Boolean): Boolean {
+        val payload = JSONObject().apply {
+            put("type", "set_toggle")
+            put("key", key)
+            put("value", value)
+        }.toString()
+        return sendText(payload)
     }
 
     fun initAndStart(context: Context) {
@@ -317,12 +340,19 @@ object TelemetryClient {
         if (demoMode == enabled) return
         demoMode = enabled
         history.clear()
+        thermalHistory.clear()
+        tripTracker.reset()
         if (enabled) {
             cancelSocket()
             status = ConnectionStatus.DEMO
             lastError = ""
-            // Pre-fill a few seconds so graphs look alive immediately
-            repeat(80) { history.push(demoGen.nextFrame()) }
+            // Pre-fill a few seconds so graphs & thermal sparkline look alive immediately
+            repeat(120) {
+                val f = demoGen.nextFrame()
+                history.push(f)
+                thermalHistory.pushIfDue(f)
+                tripTracker.record(f)
+            }
             mainHandler.removeCallbacks(demoRunnable)
             mainHandler.post(demoRunnable)
         } else {
@@ -397,6 +427,8 @@ object TelemetryClient {
                 if (demoMode || webSocket !== ws) return
                 val frame = TelemetryParser.parse(text) ?: return
                 history.push(frame)
+                thermalHistory.pushIfDue(frame)
+                tripTracker.record(frame)
                 if (status != ConnectionStatus.LIVE) {
                     status = ConnectionStatus.LIVE
                 }

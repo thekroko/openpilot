@@ -71,10 +71,17 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     private var scrollAccumX: Float = 0f
     private var lastScrollEventMs: Long = 0L
     private var lastSwipeSwitchMs: Long = 0L
+    private var lastSnoozeBtnVisible: Boolean = false
 
     private val renderTick = object : Runnable {
         override fun run() {
             if (!isResumed) return
+            val latestZones = TelemetryClient.history.latest()?.zones
+            val snoozeVis = latestZones != null && latestZones.enabled && latestZones.activeName.isNotBlank() && !latestZones.snoozed
+            if (snoozeVis != lastSnoozeBtnVisible) {
+                lastSnoozeBtnVisible = snoozeVis
+                invalidate()
+            }
             drawFrame()
             handler.postDelayed(this, 66L)
         }
@@ -134,6 +141,34 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             val homeSlot = renderer.hitTestNavAction(x, y)
             if (homeSlot == 1 || homeSlot == 2) {
                 launchSavedHome(homeSlot)
+                return
+            }
+        }
+        if (activeTab == DashboardTab.TUNE) {
+            val key = renderer.hitTestToggle(x, y)
+            if (key != null) {
+                val cur = TelemetryClient.history.latest()?.toggles ?: TogglesTelemetry()
+                val nextVal = when (key) {
+                    "strict_zones" -> !cur.strictZones
+                    "scc_map" -> !cur.sccMap
+                    "scc_vision" -> !cur.sccVision
+                    "cam_signs" -> !cur.camSigns
+                    else -> return
+                }
+                if (TelemetryClient.setToggle(key, nextVal)) {
+                    CarToast.makeText(carContext, "$key → ${if (nextVal) "ON" else "OFF"}", CarToast.LENGTH_SHORT).show()
+                } else {
+                    CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
+                }
+                return
+            }
+        }
+        if (activeTab == DashboardTab.ZONES && renderer.hitTestZonesSnooze(x, y)) {
+            val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
+            if (TelemetryClient.snoozeStrictZone(zName)) {
+                CarToast.makeText(carContext, "Snoozed $zName for this pass", CarToast.LENGTH_SHORT).show()
+            } else {
+                CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
             }
         }
     }
@@ -223,7 +258,10 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     density = density,
                     showInlineTabs = false,
                     home1 = SavedPlacesStore.getHome(carContext, 1),
-                    home2 = SavedPlacesStore.getHome(carContext, 2)
+                    home2 = SavedPlacesStore.getHome(carContext, 2),
+                    thermalHistory = TelemetryClient.thermalHistory.snapshot(),
+                    trip = TelemetryClient.tripTracker.snapshot(),
+                    eventMarks = TelemetryClient.eventMarkCount
                 )
             }
         } catch (_: Exception) {
@@ -263,12 +301,13 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             6
         }
         val listBuilder = ItemList.Builder()
-            .addItem(buildTabRow(DashboardTab.COMMA, "Throttle • Brake • Blendful", R.drawable.ic_tab_comma))
+            .addItem(buildTabRow(DashboardTab.COMMA, "Throttle • Brake • Lane", R.drawable.ic_tab_comma))
+            .addItem(buildTabRow(DashboardTab.SPEED, "Speed • Accel • Grade", R.drawable.ic_tab_speed))
             .addItem(buildTabRow(DashboardTab.CAR, "Temps • RPM • CVT", R.drawable.ic_tab_car))
-            .addItem(buildTabRow(DashboardTab.TUNE, "Torque • Cam • Health", R.drawable.ic_tab_tune))
+            .addItem(buildTabRow(DashboardTab.TUNE, "Torque • Trip • Toggles", R.drawable.ic_tab_tune))
             .addItem(buildTabRow(DashboardTab.NAV, "Live Maps Bridge", R.drawable.ic_tab_nav))
             .addItem(buildTabRow(DashboardTab.ZONES, "Strict Zones • OSM Signs", R.drawable.ic_tab_zones))
-        var itemCount = 5
+        var itemCount = 6
 
         val home1 = SavedPlacesStore.getHome(carContext, 1)
         if (home1 != null && itemCount < maxListItems) {
@@ -297,11 +336,11 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             .setSingleList(listBuilder.build())
             .build()
 
-        // Always-available 1-tap Mark Event button in top-right ActionStrip (visible on every tab)
+        // Always-available 1-tap Mark Event button (+ dynamic Snooze button when a Strict Zone is active)
         val markIcon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_mark_event))
             .setTint(CarColor.YELLOW)
             .build()
-        val actionStrip = ActionStrip.Builder()
+        val actionStripBuilder = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
                     .setTitle("Mark")
@@ -323,7 +362,27 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     }
                     .build()
             )
-            .build()
+        val latestZones = TelemetryClient.history.latest()?.zones
+        if (latestZones != null && latestZones.enabled && latestZones.activeName.isNotBlank() && !latestZones.snoozed) {
+            val snoozeIcon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_snooze))
+                .setTint(CarColor.YELLOW)
+                .build()
+            actionStripBuilder.addAction(
+                Action.Builder()
+                    .setTitle("Snooze")
+                    .setIcon(snoozeIcon)
+                    .setOnClickListener {
+                        val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
+                        if (TelemetryClient.snoozeStrictZone(zName)) {
+                            CarToast.makeText(carContext, "Snoozed $zName for this pass", CarToast.LENGTH_SHORT).show()
+                        } else {
+                            CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .build()
+            )
+        }
+        val actionStrip = actionStripBuilder.build()
 
         // Action.PAN in MapController unlocks horizontal swipe gestures on the custom right Canvas
         val mapController = MapController.Builder()

@@ -129,4 +129,33 @@ class MapsNavParserTest {
         assertEquals(true, f.comma.laneValid)
         assertEquals(true, f.comma.laneW > 2.5f && f.comma.laneW < 4.5f)
     }
+
+    @Test
+    fun tripTrackerAndThermalHistoryAndAlertsWork() {
+        val tracker = TripTracker()
+        val thermal = ThermalHistory(capacity = 10, intervalS = 5.0)
+        val base = TelemetryFrame(
+            t = 10.0,
+            car = CarTelemetry(vMph = 60f, aEgo = -1.5f, cvtF = 180f, oilF = 205f),
+            comma = CommaTelemetry(longActive = true, latActive = true, bfTrust = 90f, actLat = 1.962f, steerSat = true)
+        )
+        tracker.record(base)
+        thermal.pushIfDue(base)
+        tracker.record(base.copy(t = 11.0, comma = base.comma.copy(steerSat = true))) // same sat event
+        thermal.pushIfDue(base.copy(t = 12.0)) // skipped (<5s)
+        thermal.pushIfDue(base.copy(t = 16.0, car = base.car.copy(cvtF = 215f))) // accepted (>=5s)
+
+        val snap = tracker.snapshot()
+        assertEquals(100, snap.longPct)
+        assertEquals(100, snap.blendfulPct)
+        assertEquals(1, snap.steerSatCount)
+        assertEquals(0.2f, snap.peakLatG, 0.01f)
+        assertEquals(2, thermal.snapshot().size)
+
+        assertEquals(ActiveAlertKind.TORQUE_SAT, resolveActiveAlert(base).kind)
+        assertEquals(ActiveAlertKind.ES_GUARD, resolveActiveAlert(base.copy(comma = base.comma.copy(esGuard = true))).kind)
+        assertEquals(ActiveAlertKind.CVT_HOT, resolveActiveAlert(base.copy(car = base.car.copy(cvtF = 215f), comma = base.comma.copy(steerSat = false))).kind)
+        assertEquals(ActiveAlertKind.OIL_HOT, resolveActiveAlert(base.copy(car = base.car.copy(oilF = 235f), comma = base.comma.copy(steerSat = false))).kind)
+        assertEquals(ActiveAlertKind.NONE, resolveActiveAlert(base.copy(comma = base.comma.copy(steerSat = false))).kind)
+    }
 }

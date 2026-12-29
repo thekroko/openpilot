@@ -97,6 +97,8 @@ class DashboardRenderer {
 
     private val tabHitRects = mutableMapOf<DashboardTab, RectF>()
     private val navActionHitRects = mutableMapOf<Int, RectF>()
+    private val toggleHitRects = mutableMapOf<String, RectF>()
+    private var zonesSnoozeRect: RectF? = null
 
     @Synchronized
     fun hitTestTab(x: Float, y: Float): DashboardTab? {
@@ -118,6 +120,22 @@ class DashboardRenderer {
         return 0
     }
 
+    @Synchronized
+    fun hitTestToggle(x: Float, y: Float): String? {
+        for ((key, r) in toggleHitRects) {
+            if (x >= r.left - 4f && x <= r.right + 4f && y >= r.top - 8f && y <= r.bottom + 8f) {
+                return key
+            }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun hitTestZonesSnooze(x: Float, y: Float): Boolean {
+        val r = zonesSnoozeRect ?: return false
+        return x >= r.left - 8f && x <= r.right + 8f && y >= r.top - 10f && y <= r.bottom + 10f
+    }
+
     fun draw(
         canvas: Canvas,
         bounds: Rect,
@@ -128,7 +146,10 @@ class DashboardRenderer {
         density: Float = 1f,
         showInlineTabs: Boolean = true,
         home1: SavedPlace? = null,
-        home2: SavedPlace? = null
+        home2: SavedPlace? = null,
+        thermalHistory: List<ThermalSample> = emptyList(),
+        trip: TripSummary = TripSummary(),
+        eventMarks: Int = 0
     ) {
         canvas.drawColor(bgColor)
         val pad = (6f * density).coerceAtLeast(5f)
@@ -150,6 +171,12 @@ class DashboardRenderer {
         val bodyTop = top + headerH + 6f * scale
         val bodyH = (bottom - bodyTop).coerceAtLeast(80f)
 
+        synchronized(this) {
+            if (tab != DashboardTab.TUNE) toggleHitRects.clear()
+            if (tab != DashboardTab.ZONES) zonesSnoozeRect = null
+            if (tab != DashboardTab.NAV) navActionHitRects.clear()
+        }
+
         if (latest == null && tab != DashboardTab.NAV) {
             drawWaitingOverlay(canvas, left, bodyTop, w, bodyH, status, ip, scale)
             return
@@ -157,11 +184,15 @@ class DashboardRenderer {
 
         when (tab) {
             DashboardTab.COMMA -> drawCommaTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
-            DashboardTab.CAR -> drawCarTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
-            DashboardTab.TUNE -> drawTuneTab(canvas, left, bodyTop, w, bodyH, latest!!, scale)
-            DashboardTab.NAV -> drawNavTab(canvas, left, bodyTop, w, bodyH, latest, scale, home1, home2, showInlineTabs)
+            DashboardTab.SPEED -> drawSpeedTab(canvas, left, bodyTop, w, bodyH, latest!!, history, scale)
+            DashboardTab.CAR -> drawCarTab(canvas, left, bodyTop, w, bodyH, latest!!, history, thermalHistory, scale)
+            DashboardTab.TUNE -> drawTuneTab(canvas, left, bodyTop, w, bodyH, latest!!, trip, eventMarks, scale)
+            DashboardTab.NAV -> drawNavTab(canvas, left, bodyTop, w, bodyH, latest, scale, home1, home2, true)
             DashboardTab.ZONES -> drawZonesTab(canvas, left, bodyTop, w, bodyH, latest!!, scale)
         }
+
+        // High-priority visual alert border flash (ES Guard, Torque Sat, CVT/Oil Hot)
+        drawAlertOverlay(canvas, left, top, w, h, latest, scale)
     }
 
     private fun drawStatusHeader(
@@ -370,6 +401,7 @@ class DashboardRenderer {
         val x3 = x2 + col2W + gap
         drawCard(canvas, x3, y, x3 + col3W, y + h, 9f * s)
         val isCam = cur.comma.slSrc == "camera"
+        val isStrict = cur.zones.activeName.isNotBlank() && !cur.zones.snoozed
         val sl = cur.comma.speedLimit
         val signH = h - 8f * s
         val signW = (signH * 0.90f).coerceAtMost(col3W - 10f * s)
@@ -377,17 +409,32 @@ class DashboardRenderer {
         val sy = y + 4f * s
 
         if (sl > 0) {
+            if (isStrict) {
+                rectF.set(sx - 2.6f * s, sy - 2.6f * s, sx + signW + 2.6f * s, sy + signH + 2.6f * s)
+                strokePaint.color = red
+                strokePaint.strokeWidth = 3.6f * s
+                canvas.drawRoundRect(rectF, 7.5f * s, 7.5f * s, strokePaint)
+            }
             rectF.set(sx, sy, sx + signW, sy + signH)
             fillPaint.color = Color.WHITE
             canvas.drawRoundRect(rectF, 6f * s, 6f * s, fillPaint)
-            strokePaint.color = if (isCam) amber else Color.rgb(30, 41, 59)
-            strokePaint.strokeWidth = if (isCam) 3.8f * s else 2f * s
+            strokePaint.color = when {
+                isStrict -> red
+                isCam -> amber
+                else -> Color.rgb(30, 41, 59)
+            }
+            strokePaint.strokeWidth = if (isStrict || isCam) 3.4f * s else 2f * s
             canvas.drawRoundRect(rectF, 6f * s, 6f * s, strokePaint)
 
-            textPaint.color = Color.BLACK
+            textPaint.color = if (isStrict) Color.rgb(220, 38, 38) else Color.BLACK
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.textSize = 10.5f * s
-            canvas.drawText(if (isCam) "CAM" else "LIMIT", sx + signW * 0.5f, sy + 14f * s, textPaint)
+            val hdr = when {
+                isStrict -> "STRICT"
+                isCam -> "CAM"
+                else -> "LIMIT"
+            }
+            canvas.drawText(hdr, sx + signW * 0.5f, sy + 14f * s, textPaint)
 
             val over10 = cur.car.vMph >= (sl + 10)
             textPaint.color = if (over10) Color.rgb(220, 38, 38) else Color.BLACK
@@ -504,34 +551,7 @@ class DashboardRenderer {
         val midY = gy + gh * 0.52f
 
         if (history.size >= 2) {
-            val maxPts = 300
-            val count = history.size
-            val stepX = gw / (maxPts - 1).toFloat()
-            val startIdx = maxPts - count
-
-            // Coalesced background shading per active speed limiter (no shading for E2E Model / Manual)
-            var runShade = LimiterShade.NONE
-            var runStart = 0
-            fun flushShadeRun(endExclusive: Int) {
-                if (runShade == LimiterShade.NONE || endExclusive <= runStart) return
-                val rx0 = (gx + (startIdx + runStart) * stepX - stepX * 0.5f).coerceIn(gx, gx + gw)
-                val rx1 = (gx + (startIdx + endExclusive - 1) * stepX + stepX * 0.5f).coerceIn(gx, gx + gw)
-                if (rx1 <= rx0) return
-                fillPaint.color = limiterShadeFillColor(runShade)
-                canvas.drawRect(rx0, gy, rx1, gy + gh, fillPaint)
-                fillPaint.color = limiterShadeEdgeColor(runShade)
-                canvas.drawRect(rx0, gy, rx1, gy + 3f * s, fillPaint)
-            }
-            for (i in 0 until count) {
-                val f = history[i].comma
-                val sh = resolveLimiterShade(f.limiter, f.esGuard, f.esAeb)
-                if (sh != runShade) {
-                    flushShadeRun(i)
-                    runShade = sh
-                    runStart = i
-                }
-            }
-            flushShadeRun(count)
+            drawLimiterShading(canvas, gx, gy, gw, gh, history, s)
         }
 
         strokePaint.color = gridColor
@@ -854,10 +874,49 @@ class DashboardRenderer {
         canvas.drawText(posTxt, cx, y + h - 4f * s, labelPaint)
     }
 
+    private fun drawLimiterShading(
+        canvas: Canvas,
+        gx: Float,
+        gy: Float,
+        gw: Float,
+        gh: Float,
+        history: List<TelemetryFrame>,
+        s: Float
+    ) {
+        val maxPts = 300
+        val count = history.size
+        if (count < 2) return
+        val stepX = gw / (maxPts - 1).toFloat()
+        val startIdx = maxPts - count
+
+        var runShade = LimiterShade.NONE
+        var runStart = 0
+        fun flushShadeRun(endExclusive: Int) {
+            if (runShade == LimiterShade.NONE || endExclusive <= runStart) return
+            val rx0 = (gx + (startIdx + runStart) * stepX - stepX * 0.5f).coerceIn(gx, gx + gw)
+            val rx1 = (gx + (startIdx + endExclusive - 1) * stepX + stepX * 0.5f).coerceIn(gx, gx + gw)
+            if (rx1 <= rx0) return
+            fillPaint.color = limiterShadeFillColor(runShade)
+            canvas.drawRect(rx0, gy, rx1, gy + gh, fillPaint)
+            fillPaint.color = limiterShadeEdgeColor(runShade)
+            canvas.drawRect(rx0, gy, rx1, gy + 3f * s, fillPaint)
+        }
+        for (i in 0 until count) {
+            val f = history[i].comma
+            val sh = resolveLimiterShade(f.limiter, f.esGuard, f.esAeb)
+            if (sh != runShade) {
+                flushShadeRun(i)
+                runShade = sh
+                runStart = i
+            }
+        }
+        flushShadeRun(count)
+    }
+
     // -------------------------------------------------------------------------
-    // TAB 2: CAR / CVT
+    // TAB 2: SPEED & ACCEL (Speed vs Target/Limit/Cruise + aTarget vs aEgo + Grade)
     // -------------------------------------------------------------------------
-    private fun drawCarTab(
+    private fun drawSpeedTab(
         canvas: Canvas,
         x: Float,
         y: Float,
@@ -868,13 +927,288 @@ class DashboardRenderer {
         s: Float
     ) {
         val gap = 6f * s
-        val row1H = (h * 0.27f).coerceIn(68f * s, 96f * s)
-        val row2H = (h * 0.24f).coerceIn(60f * s, 86f * s)
+        val g1H = (h - gap) * 0.52f
+        val g2H = h - gap - g1H
+        drawSpeedProfileGraph(canvas, x, y, w, g1H, cur, history, s)
+        drawAccelGradeGraph(canvas, x, y + g1H + gap, w, g2H, cur, history, s)
+    }
+
+    private fun drawSpeedProfileGraph(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        cur: TelemetryFrame,
+        history: List<TelemetryFrame>,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 9f * s)
+        val topPad = 31f * s
+        val compact = w < 520f
+        val iconW = (if (compact) 42f else 54f) * s
+
+        textPaint.color = textPrimary
+        textPaint.textSize = (if (compact) 15f else 16.5f) * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(if (compact) "SPEED vs TGT" else "SPEED vs TARGET / LIMIT (30s)", x + 12f * s, y + 22f * s, textPaint)
+
+        textPaint.textSize = 15.5f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        var rx = x + w - 12f * s
+
+        val limTxt = if (cur.comma.speedLimit > 0) "Lim ${cur.comma.speedLimit}" else "Lim --"
+        textPaint.color = red
+        canvas.drawText(limTxt, rx, y + 22f * s, textPaint)
+        rx -= textPaint.measureText(limTxt) + 10f * s
+
+        val crsTxt = if (cur.comma.vCruise > 0f) "Crs ${cur.comma.vCruise.roundToInt()}  |" else "Crs --  |"
+        textPaint.color = green
+        canvas.drawText(crsTxt, rx, y + 22f * s, textPaint)
+        rx -= textPaint.measureText(crsTxt) + 10f * s
+
+        val tgtTxt = if (cur.comma.vTarget > 0f) "Tgt ${cur.comma.vTarget.roundToInt()}  |" else "Tgt --  |"
+        textPaint.color = amber
+        canvas.drawText(tgtTxt, rx, y + 22f * s, textPaint)
+        rx -= textPaint.measureText(tgtTxt) + 10f * s
+
+        val vTxt = "v ${cur.car.vMph.roundToInt()}  |"
+        textPaint.color = cyan
+        canvas.drawText(vTxt, rx, y + 22f * s, textPaint)
+
+        val gy = y + topPad
+        val gh = (h - topPad - 8f * s).coerceAtLeast(32f)
+        drawSpeedIcon(canvas, x + iconW * 0.52f, gy + gh * 0.5f, min(iconW * 0.40f, gh * 0.36f), cur.car.vMph, s)
+
+        val gx = x + iconW
+        val gw = w - iconW - 12f * s
+
+        if (history.size >= 2) {
+            drawLimiterShading(canvas, gx, gy, gw, gh, history, s)
+        }
+
+        // Dynamic Y scale covering vEgo, vTarget, vCruise, speedLimit cleanly
+        var lo = 100f
+        var hi = 25f
+        for (fr in history) {
+            val v = fr.car.vMph
+            lo = min(lo, v); hi = max(hi, v)
+            if (fr.comma.vTarget > 1f) { lo = min(lo, fr.comma.vTarget); hi = max(hi, fr.comma.vTarget) }
+            if (fr.comma.vCruise > 1f) { lo = min(lo, fr.comma.vCruise); hi = max(hi, fr.comma.vCruise) }
+            if (fr.comma.speedLimit > 0) { lo = min(lo, fr.comma.speedLimit.toFloat()); hi = max(hi, fr.comma.speedLimit.toFloat()) }
+        }
+        val minV = ((lo - 6f) / 5f).toInt().coerceAtLeast(0) * 5f
+        val maxV = (((hi + 6f) / 5f).toInt() + 1) * 5f
+        val spanV = (maxV - minV).coerceAtLeast(15f)
+        val midV = minV + spanV * 0.5f
+
+        strokePaint.color = gridColor
+        strokePaint.strokeWidth = 1.3f * s
+        canvas.drawLine(gx, gy, gx + gw, gy, strokePaint)
+        canvas.drawLine(gx, gy + gh * 0.5f, gx + gw, gy + gh * 0.5f, strokePaint)
+        canvas.drawLine(gx, gy + gh, gx + gw, gy + gh, strokePaint)
+
+        labelPaint.textSize = 11.5f * s
+        labelPaint.textAlign = Paint.Align.RIGHT
+        labelPaint.color = textMuted
+        canvas.drawText("${(minV + spanV).roundToInt()}", gx + gw - 3f * s, gy + 13f * s, labelPaint)
+        canvas.drawText("${midV.roundToInt()}", gx + gw - 3f * s, gy + gh * 0.5f - 3f * s, labelPaint)
+        canvas.drawText("${minV.roundToInt()}", gx + gw - 3f * s, gy + gh - 3f * s, labelPaint)
+
+        if (history.size < 2) return
+        val maxPts = 300
+        val count = history.size
+        val stepX = gw / (maxPts - 1).toFloat()
+        val startIdx = maxPts - count
+
+        pathA.reset() // vEgo (cyan)
+        pathB.reset() // vTarget (amber dashed)
+        pathC.reset() // vCruise (green)
+        pathD.reset() // speedLimit (red dashed)
+        var tgtOpen = false
+        var crsOpen = false
+        var limOpen = false
+
+        fun yForV(v: Float): Float = gy + gh - ((v - minV) / spanV).coerceIn(0f, 1f) * gh
+
+        for (i in 0 until count) {
+            val fr = history[i]
+            val px = gx + (startIdx + i) * stepX
+            val yV = yForV(fr.car.vMph)
+            if (i == 0) pathA.moveTo(px, yV) else pathA.lineTo(px, yV)
+
+            if (fr.comma.vTarget > 1f) {
+                val yt = yForV(fr.comma.vTarget)
+                if (!tgtOpen) { pathB.moveTo(px, yt); tgtOpen = true } else pathB.lineTo(px, yt)
+            } else tgtOpen = false
+
+            if (fr.comma.vCruise > 1f) {
+                val yc = yForV(fr.comma.vCruise)
+                if (!crsOpen) { pathC.moveTo(px, yc); crsOpen = true } else pathC.lineTo(px, yc)
+            } else crsOpen = false
+
+            if (fr.comma.speedLimit > 0) {
+                val yl = yForV(fr.comma.speedLimit.toFloat())
+                if (!limOpen) { pathD.moveTo(px, yl); limOpen = true } else pathD.lineTo(px, yl)
+            } else limOpen = false
+        }
+
+        strokePaint.strokeWidth = 1.9f * s
+        strokePaint.color = Color.argb(180, 34, 197, 94)
+        canvas.drawPath(pathC, strokePaint)
+
+        dashedPaint.strokeWidth = 2.0f * s
+        dashedPaint.color = Color.argb(210, 239, 68, 68)
+        canvas.drawPath(pathD, dashedPaint)
+
+        dashedPaint.strokeWidth = 2.8f * s
+        dashedPaint.color = amber
+        canvas.drawPath(pathB, dashedPaint)
+
+        strokePaint.strokeWidth = 3.2f * s
+        strokePaint.color = cyan
+        canvas.drawPath(pathA, strokePaint)
+    }
+
+    private fun drawAccelGradeGraph(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        cur: TelemetryFrame,
+        history: List<TelemetryFrame>,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 9f * s)
+        val topPad = 31f * s
+        val compact = w < 520f
+        val iconW = (if (compact) 42f else 54f) * s
+
+        textPaint.color = textPrimary
+        textPaint.textSize = (if (compact) 15f else 16.5f) * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(if (compact) "ACCEL & GRADE" else "ACCEL (aTarget vs aEgo) & GRADE", x + 12f * s, y + 22f * s, textPaint)
+
+        textPaint.textSize = 15.5f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        var rx = x + w - 12f * s
+
+        val gTxt = String.format("Grade %+.1f%%", cur.car.gradePct)
+        textPaint.color = violet
+        canvas.drawText(gTxt, rx, y + 22f * s, textPaint)
+        rx -= textPaint.measureText(gTxt) + 10f * s
+
+        val aeTxt = String.format("aE %+.2f  |", cur.car.aEgo)
+        textPaint.color = cyan
+        canvas.drawText(aeTxt, rx, y + 22f * s, textPaint)
+        rx -= textPaint.measureText(aeTxt) + 10f * s
+
+        val atTxt = String.format("aT %+.2f  |", cur.comma.aTarget)
+        textPaint.color = amber
+        canvas.drawText(atTxt, rx, y + 22f * s, textPaint)
+
+        val gy = y + topPad
+        val gh = (h - topPad - 8f * s).coerceAtLeast(32f)
+        drawSlopeIcon(canvas, x + iconW * 0.52f, gy + gh * 0.5f, min(iconW * 0.40f, gh * 0.36f), cur.car.gradePct, s)
+
+        val gx = x + iconW
+        val gw = w - iconW - 12f * s
+        val midY = gy + gh * 0.5f
+
+        strokePaint.color = gridColor
+        strokePaint.strokeWidth = 1.3f * s
+        canvas.drawLine(gx, gy, gx + gw, gy, strokePaint)
+        canvas.drawLine(gx, midY, gx + gw, midY, strokePaint)
+        canvas.drawLine(gx, gy + gh, gx + gw, gy + gh, strokePaint)
+
+        labelPaint.textSize = 11.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = textMuted
+        canvas.drawText("+2.5", gx + 4f * s, gy + 12f * s, labelPaint)
+        canvas.drawText("-2.5", gx + 4f * s, gy + gh - 3f * s, labelPaint)
+        labelPaint.textAlign = Paint.Align.RIGHT
+        labelPaint.color = violet
+        canvas.drawText("+10%", gx + gw - 3f * s, gy + 12f * s, labelPaint)
+        canvas.drawText("-10%", gx + gw - 3f * s, gy + gh - 3f * s, labelPaint)
+
+        if (history.size < 2) return
+        val maxA = 2.5f
+        val maxGrade = 10.0f
+        val maxPts = 300
+        val count = history.size
+        val stepX = gw / (maxPts - 1).toFloat()
+        val startIdx = maxPts - count
+
+        pathA.reset() // aEgo (cyan)
+        pathB.reset() // aTarget (amber dashed)
+        pathC.reset() // gradePct (violet)
+
+        for (i in 0 until count) {
+            val fr = history[i]
+            val px = gx + (startIdx + i) * stepX
+            val yAe = midY - (fr.car.aEgo / maxA).coerceIn(-1f, 1f) * (gh * 0.46f)
+            val yAt = midY - (fr.comma.aTarget / maxA).coerceIn(-1f, 1f) * (gh * 0.46f)
+            val yGr = midY - (fr.car.gradePct / maxGrade).coerceIn(-1f, 1f) * (gh * 0.46f)
+
+            // Subtle road grade fill (uphill green-tint, downhill orange-tint)
+            if (abs(fr.car.gradePct) >= 0.4f) {
+                fillPaint.color = if (fr.car.gradePct > 0f) Color.argb(30, 34, 197, 94) else Color.argb(32, 251, 146, 60)
+                val rx0 = (px - stepX * 0.5f).coerceAtLeast(gx)
+                val rx1 = (px + stepX * 0.5f).coerceAtMost(gx + gw)
+                canvas.drawRect(rx0, min(midY, yGr), rx1, max(midY, yGr), fillPaint)
+            }
+
+            if (i == 0) {
+                pathA.moveTo(px, yAe)
+                pathB.moveTo(px, yAt)
+                pathC.moveTo(px, yGr)
+            } else {
+                pathA.lineTo(px, yAe)
+                pathB.lineTo(px, yAt)
+                pathC.lineTo(px, yGr)
+            }
+        }
+
+        strokePaint.strokeWidth = 2.0f * s
+        strokePaint.color = violet
+        canvas.drawPath(pathC, strokePaint)
+
+        dashedPaint.strokeWidth = 2.8f * s
+        dashedPaint.color = amber
+        canvas.drawPath(pathB, dashedPaint)
+
+        strokePaint.strokeWidth = 3.2f * s
+        strokePaint.color = cyan
+        canvas.drawPath(pathA, strokePaint)
+    }
+
+    // -------------------------------------------------------------------------
+    // TAB 3: CAR / CVT
+    // -------------------------------------------------------------------------
+    private fun drawCarTab(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        cur: TelemetryFrame,
+        history: List<TelemetryFrame>,
+        thermalHistory: List<ThermalSample>,
+        s: Float
+    ) {
+        val gap = 6f * s
+        val row1H = (h * 0.28f).coerceIn(70f * s, 98f * s)
+        val row2H = (h * 0.23f).coerceIn(58f * s, 84f * s)
         val colW = (w - gap * 2f) / 3f
 
-        drawTempCard(canvas, x, y, colW, row1H, "ENGINE OIL", cur.car.oilF, 140f, 225f, 245f, s)
-        drawTempCard(canvas, x + colW + gap, y, colW, row1H, "CVT FLUID", cur.car.cvtF, 95f, 200f, 225f, s)
-        drawTempCard(canvas, x + (colW + gap) * 2f, y, colW, row1H, "COOLANT", cur.car.coolantF, 150f, 210f, 225f, s)
+        val oilTrend = thermalHistory.mapNotNull { it.oilF }
+        val cvtTrend = thermalHistory.mapNotNull { it.cvtF }
+        val cltTrend = thermalHistory.mapNotNull { it.coolantF }
+
+        drawTempCard(canvas, x, y, colW, row1H, "ENGINE OIL", cur.car.oilF, 140f, 225f, 245f, oilTrend, s)
+        drawTempCard(canvas, x + colW + gap, y, colW, row1H, "CVT FLUID", cur.car.cvtF, 95f, 200f, 225f, cvtTrend, s)
+        drawTempCard(canvas, x + (colW + gap) * 2f, y, colW, row1H, "COOLANT", cur.car.coolantF, 150f, 210f, 225f, cltTrend, s)
 
         val y2 = y + row1H + gap
         drawCard(canvas, x, y2, x + colW, y2 + row2H, 9f * s)
@@ -938,6 +1272,7 @@ class DashboardRenderer {
         warmF: Float,
         hotF: Float,
         critF: Float,
+        trend: List<Float>,
         s: Float
     ) {
         drawCard(canvas, x, y, x + w, y + h, 9f * s)
@@ -948,15 +1283,46 @@ class DashboardRenderer {
             tempF >= warmF -> green
             else -> cyan
         }
+
+        // Background 16-min thermal trend sparkline
+        if (trend.size >= 2) {
+            val sx0 = x + 10f * s
+            val sw = (w - 20f * s).coerceAtLeast(24f)
+            val syTop = y + h * 0.42f
+            val syBot = y + h - 13f * s
+            val sh = (syBot - syTop).coerceAtLeast(10f)
+            val lo = trend.minOrNull() ?: 0f
+            val hi = trend.maxOrNull() ?: 0f
+            val span = (hi - lo).coerceAtLeast(6f)
+            val step = sw / (trend.size - 1).coerceAtLeast(1).toFloat()
+            pathD.reset()
+            for (i in trend.indices) {
+                val px = sx0 + i * step
+                val py = syBot - ((trend[i] - lo) / span).coerceIn(0f, 1f) * sh
+                if (i == 0) pathD.moveTo(px, py) else pathD.lineTo(px, py)
+            }
+            strokePaint.strokeWidth = 2.0f * s
+            strokePaint.color = Color.argb(125, Color.red(color), Color.green(color), Color.blue(color))
+            canvas.drawPath(pathD, strokePaint)
+        }
+
         val valTxt = if (tempF != null) String.format("%.0f°F", tempF) else "--"
-        val statusTxt = when {
+        val baseStatus = when {
             tempF == null -> "no CAN"
             tempF >= critF -> "HOT"
             tempF >= hotF -> "WARM"
             tempF >= warmF -> "OK"
             else -> "COLD"
         }
-        drawMetricLabelValue(canvas, x, y, w, h - 7f * s, title, valTxt, statusTxt, color, s)
+        val deltaTag = if (trend.size >= 3) {
+            val d = (trend.last() - trend.first()).roundToInt()
+            when {
+                d >= 2 -> " ↑+$d°"
+                d <= -2 -> " ↓$d°"
+                else -> ""
+            }
+        } else ""
+        drawMetricLabelValue(canvas, x, y, w, h - 7f * s, title, valTxt, "$baseStatus$deltaTag", color, s)
 
         if (tempF != null) {
             val barH = 6f * s
@@ -1105,7 +1471,7 @@ class DashboardRenderer {
     }
 
     // -------------------------------------------------------------------------
-    // TAB 3: TUNE (Live Torque vs Stock + Delta, Camera Calibration, Lead & Device)
+    // TAB 4: TUNE (Torque vs Stock + Live Tracking + Trip Summary + Safe Toggles)
     // -------------------------------------------------------------------------
     private fun drawTuneTab(
         canvas: Canvas,
@@ -1114,46 +1480,54 @@ class DashboardRenderer {
         w: Float,
         h: Float,
         cur: TelemetryFrame,
+        trip: TripSummary,
+        eventMarks: Int,
         s: Float
     ) {
-        val gap = 8f * s
-        val stackVert = w < h * 1.38f
+        val gap = 6f * s
+        val toggleBarH = (40f * s).coerceAtMost(h * 0.16f)
+        val mainH = (h - toggleBarH - gap).coerceAtLeast(100f)
+        val stackVert = w < h * 1.25f
+
         val leftX = x
         val leftY = y
-        val leftW = if (stackVert) w else (w - gap) * 0.54f
-        val leftH = if (stackVert) (h - gap) * 0.52f else h
+        val leftW = if (stackVert) w else (w - gap) * 0.52f
+        val leftH = if (stackVert) (mainH - gap) * 0.52f else mainH
 
-        // Card 1: Live Lateral Torque vs Stock + Delta
-        drawCard(canvas, leftX, leftY, leftX + leftW, leftY + leftH, 10f * s)
-        val lx = leftX + 14f * s
-        val barW = leftW - 28f * s
+        // Left column split: Top = Torque vs Stock (62%), Bottom = Live Steering Tracking (38%)
+        val trqH = (leftH - gap) * 0.62f
+        val trkH = leftH - gap - trqH
+
+        drawCard(canvas, leftX, leftY, leftX + leftW, leftY + trqH, 9f * s)
+        val lx = leftX + 12f * s
+        val barW = leftW - 24f * s
         textPaint.color = textPrimary
-        textPaint.textSize = 18f * s
+        textPaint.textSize = 16f * s
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("TORQUE vs STOCK", lx, leftY + 25f * s, textPaint)
+        canvas.drawText("TORQUE vs STOCK", lx, leftY + 21f * s, textPaint)
 
         val calCol = if (cur.tune.ltpValid) green else amber
         textPaint.color = calCol
-        textPaint.textSize = 16.5f * s
+        textPaint.textSize = 15f * s
         textPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(
             if (cur.tune.ltpValid) "VALID ${cur.tune.calPerc}%" else "LEARN ${cur.tune.calPerc}%",
-            leftX + leftW - 14f * s,
-            leftY + 25f * s,
+            leftX + leftW - 12f * s,
+            leftY + 21f * s,
             textPaint
         )
 
-        val barY = leftY + 34f * s
-        val barH = 8f * s
+        val barY = leftY + 27f * s
+        val barH = 6f * s
         fillPaint.color = Color.rgb(30, 41, 59)
         rectF.set(lx, barY, lx + barW, barY + barH)
-        canvas.drawRoundRect(rectF, 4f * s, 4f * s, fillPaint)
+        canvas.drawRoundRect(rectF, 3f * s, 3f * s, fillPaint)
         fillPaint.color = calCol
         rectF.set(lx, barY, lx + barW * (cur.tune.calPerc / 100f).coerceIn(0f, 1f), barY + barH)
-        canvas.drawRoundRect(rectF, 4f * s, 4f * s, fillPaint)
+        canvas.drawRoundRect(rectF, 3f * s, 3f * s, fillPaint)
 
-        val kvTop = barY + 22f * s
-        val kvStep = ((leftH - (kvTop - leftY) - 6f * s) / 4f).coerceAtLeast(26f * s)
+        val kvTop = barY + 20f * s
+        val kvStep = ((trqH - (kvTop - leftY) - 4f * s) / 4f).coerceAtLeast(20f * s)
         val dLaf = cur.tune.laf - cur.tune.stockLaf
         val dFric = cur.tune.fric - cur.tune.stockFric
         val dDelay = cur.tune.latDelay - cur.tune.stockDelay
@@ -1161,128 +1535,244 @@ class DashboardRenderer {
         drawTorqueCompareRow(
             canvas, lx, kvTop, barW, "LAF",
             String.format("%.3f", cur.tune.laf),
-            String.format("stk %.2f (Δ%+.3f)", cur.tune.stockLaf, dLaf),
-            cyan, if (abs(dLaf) > 0.35f) amber else green, s
+            String.format("stk %.2f (%+.2f)", cur.tune.stockLaf, dLaf),
+            cyan, if (abs(dLaf) > 0.35f) amber else green, s * 0.90f
         )
         drawTorqueCompareRow(
             canvas, lx, kvTop + kvStep, barW, "Friction",
             String.format("%.3f", cur.tune.fric),
-            String.format("stk %.2f (Δ%+.3f)", cur.tune.stockFric, dFric),
-            textPrimary, if (abs(dFric) > 0.05f) amber else green, s
+            String.format("stk %.2f (%+.3f)", cur.tune.stockFric, dFric),
+            textPrimary, if (abs(dFric) > 0.05f) amber else green, s * 0.90f
         )
         drawTorqueCompareRow(
             canvas, lx, kvTop + kvStep * 2f, barW, "Offset",
             String.format("%+.3f", cur.tune.off),
-            String.format("stk 0.00 (Δ%+.3f)", cur.tune.off),
-            textPrimary, if (abs(cur.tune.off) > 0.50f) amber else textMuted, s
+            "stk 0.00",
+            textPrimary, if (abs(cur.tune.off) > 0.50f) amber else textMuted, s * 0.90f
         )
         drawTorqueCompareRow(
-            canvas, lx, kvTop + kvStep * 3f, barW, "Lat Delay",
+            canvas, lx, kvTop + kvStep * 3f, barW, "Delay",
             String.format("%.3fs", cur.tune.latDelay),
-            String.format("stk %.2fs (Δ%+.2fs)", cur.tune.stockDelay, dDelay),
-            amber, textMuted, s
+            String.format("stk %.2fs (%+.2f)", cur.tune.stockDelay, dDelay),
+            amber, textMuted, s * 0.90f
         )
 
-        // Secondary cards: side-by-side below Torque when narrow, or stacked right column when wide
-        val camX: Float
-        val camY: Float
-        val camW: Float
-        val camH: Float
-        val devX: Float
-        val devY: Float
-        val devW: Float
-        val devH: Float
-        if (stackVert) {
-            val botY = leftY + leftH + gap
-            val botRowH = h - leftH - gap
-            camX = x
-            camY = botY
-            camW = (w - gap) * 0.50f
-            camH = botRowH
-            devX = x + camW + gap
-            devY = botY
-            devW = w - gap - camW
-            devH = botRowH
-        } else {
-            val rx = x + leftW + gap
-            val rightW = w - gap - leftW
-            val topH = (h - gap) * 0.50f
-            camX = rx; camY = y; camW = rightW; camH = topH
-            devX = rx; devY = y + topH + gap; devW = rightW; devH = h - gap - topH
-        }
+        // Left Bottom: Live Steering Effort & Lat Accel Tracking
+        val trkY = leftY + trqH + gap
+        drawSteeringTrackingCard(canvas, leftX, trkY, leftW, trkH, cur.comma, s)
 
-        // Camera Calibration Card
-        val camInnerW = camW - 24f * s
-        drawCard(canvas, camX, camY, camX + camW, camY + camH, 10f * s)
-        textPaint.color = textPrimary
-        textPaint.textSize = (if (stackVert) 16f else 18.5f) * s
-        textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("CAMERA CAL", camX + 12f * s, camY + 25f * s, textPaint)
+        // Right column: Top = Camera Cal (30%), Mid = Trip Summary (40%), Bottom = Comma 4 Health (30%)
+        val rx = if (stackVert) x else x + leftW + gap
+        val ry = if (stackVert) leftY + leftH + gap else y
+        val rightW = if (stackVert) w else w - gap - leftW
+        val rightH = if (stackVert) mainH - gap - leftH else mainH
 
+        val camH = (rightH - gap * 2f) * 0.30f
+        val tripH = (rightH - gap * 2f) * 0.40f
+        val devH = rightH - gap * 2f - camH - tripH
+
+        // Camera Calibration (compact 1-row)
+        drawCard(canvas, rx, ry, rx + rightW, ry + camH, 9f * s)
         val camOk = cur.tune.camStatus == "calibrated"
+        textPaint.color = textPrimary
+        textPaint.textSize = 15f * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("CAMERA CAL", rx + 12f * s, ry + 20f * s, textPaint)
         textPaint.color = if (camOk) green else amber
-        textPaint.textSize = (if (stackVert) 14f else 16.5f) * s
+        textPaint.textSize = 14f * s
         textPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(
-            if (stackVert) "${cur.tune.camPerc}%" else "${cur.tune.camStatus.uppercase()} ${cur.tune.camPerc}%",
-            camX + camW - 12f * s,
-            camY + 25f * s,
-            textPaint
-        )
+        canvas.drawText("${cur.tune.camStatus.uppercase()} ${cur.tune.camPerc}%", rx + rightW - 12f * s, ry + 20f * s, textPaint)
 
-        val cTop = camY + 50f * s
-        val cStep = ((camH - 56f * s) / 3f).coerceAtLeast(24f * s)
         val yawDir = if (cur.tune.camYaw >= 0f) "L" else "R"
         val pitchDir = if (cur.tune.camPitch >= 0f) "DN" else "UP"
-        val yawCol = if (abs(cur.tune.camYaw) <= 4.0f) green else red
-        val pitchCol = if (cur.tune.camPitch in -5.0f..9.0f) green else red
-        val rollCol = if (abs(cur.tune.camRoll) <= 4.0f) textPrimary else amber
+        val camRowY = ry + camH - 12f * s
+        val cColW = (rightW - 24f * s) / 3f
+        labelPaint.textSize = 14.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = if (abs(cur.tune.camYaw) <= 4.0f) green else red
+        canvas.drawText(String.format("Y %+.1f°%s", cur.tune.camYaw, yawDir), rx + 12f * s, camRowY, labelPaint)
+        labelPaint.textAlign = Paint.Align.CENTER
+        labelPaint.color = if (cur.tune.camPitch in -5.0f..9.0f) green else red
+        canvas.drawText(String.format("P %+.1f°%s", cur.tune.camPitch, pitchDir), rx + 12f * s + cColW * 1.5f, camRowY, labelPaint)
+        labelPaint.textAlign = Paint.Align.RIGHT
+        labelPaint.color = if (abs(cur.tune.camRoll) <= 4.0f) textPrimary else amber
+        canvas.drawText(String.format("R %+.1f°", cur.tune.camRoll), rx + rightW - 12f * s, camRowY, labelPaint)
 
-        drawKeyValRow(
-            canvas, camX + 12f * s, cTop, camInnerW,
-            if (stackVert) "Yaw" else "Yaw (±4°)", String.format("%+.2f° %s", cur.tune.camYaw, yawDir), yawCol, s
-        )
-        drawKeyValRow(
-            canvas, camX + 12f * s, cTop + cStep, camInnerW,
-            if (stackVert) "Pitch" else "Pitch (-5/+9°)", String.format("%+.2f° %s", cur.tune.camPitch, pitchDir), pitchCol, s
-        )
-        drawKeyValRow(
-            canvas, camX + 12f * s, cTop + cStep * 2f, camInnerW,
-            "Roll", String.format("%+.2f°", cur.tune.camRoll), rollCol, s
-        )
+        // Trip Session Summary Card
+        val tripY = ry + camH + gap
+        drawTripSummaryCard(canvas, rx, tripY, rightW, tripH, trip, eventMarks, s)
 
-        // Lead Radar + Comma 4 Health Card
-        val devInnerW = devW - 24f * s
-        drawCard(canvas, devX, devY, devX + devW, devY + devH, 10f * s)
+        // Comma 4 Health Card (compact)
+        val devY = tripY + tripH + gap
+        drawCard(canvas, rx, devY, rx + rightW, devY + devH, 9f * s)
         textPaint.color = textPrimary
-        textPaint.textSize = (if (stackVert) 16f else 18.5f) * s
+        textPaint.textSize = 15f * s
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(if (stackVert) "COMMA 4" else "LEAD & COMMA 4", devX + 12f * s, devY + 25f * s, textPaint)
+        canvas.drawText("COMMA 4 & LEAD", rx + 12f * s, devY + 20f * s, textPaint)
+        val leadStr = if (cur.comma.lead) String.format("%.0fm/%.1fs", cur.comma.leadM, cur.comma.leadS) else "Clear"
+        val devRowY = devY + devH - 12f * s
+        labelPaint.textSize = 14.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = if (cur.comma.lead && cur.comma.leadS in 0.1f..1.5f) amber else textPrimary
+        canvas.drawText("Lead $leadStr", rx + 12f * s, devRowY, labelPaint)
+        labelPaint.textAlign = Paint.Align.CENTER
+        labelPaint.color = if (cur.tune.cpuC >= 80f) red else if (cur.tune.cpuC >= 68f) amber else green
+        canvas.drawText(String.format("%.0f°C %d%%", cur.tune.cpuC, cur.tune.fanPct), rx + rightW * 0.54f, devRowY, labelPaint)
+        labelPaint.textAlign = Paint.Align.RIGHT
+        labelPaint.color = if (cur.tune.battV in 0.1f..12.1f) red else green
+        canvas.drawText(String.format("%.1fV", cur.tune.battV), rx + rightW - 12f * s, devRowY, labelPaint)
 
-        val dTop = devY + 50f * s
-        val dStep = ((devH - 56f * s) / 3f).coerceAtLeast(24f * s)
-        val leadStr = if (cur.comma.lead) {
-            String.format("%.0fm/%.1fs", cur.comma.leadM, cur.comma.leadS)
-        } else "Clear"
-        val leadCol = when {
-            !cur.comma.lead -> textMuted
-            cur.comma.leadS in 0.1f..1.1f -> red
-            cur.comma.leadS in 1.1f..1.8f -> amber
-            else -> green
+        // Bottom Bar: 4 Tappable Safe Mirror Toggles
+        val tBarY = y + mainH + gap
+        drawMirrorToggleBar(canvas, x, tBarY, w, toggleBarH, cur.toggles, s)
+    }
+
+    private fun drawSteeringTrackingCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        comma: CommaTelemetry,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 9f * s)
+        val pad = 12f * s
+        val innerW = w - pad * 2f
+
+        textPaint.color = textPrimary
+        textPaint.textSize = 15f * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("STEER TRACKING", x + pad, y + 20f * s, textPaint)
+
+        val latErr = comma.actLat - comma.desLat
+        textPaint.color = if (comma.steerSat) red else if (abs(latErr) > 0.35f) amber else cyan
+        textPaint.textSize = 14f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        val statTxt = if (comma.steerSat) "SATURATED" else String.format("Δ%+.2f m/s² • Trq %.0f%%", latErr, comma.steerTrq)
+        canvas.drawText(statTxt, x + w - pad, y + 20f * s, textPaint)
+
+        // Bar 1: Desired (amber marker) vs Actual (cyan fill) Lat Accel (-2.6..+2.6 m/s²)
+        val b1Y = y + h * 0.44f
+        val barH = (11f * s).coerceAtMost(h * 0.18f)
+        val cx = x + pad + innerW * 0.5f
+        fillPaint.color = Color.rgb(30, 41, 59)
+        rectF.set(x + pad, b1Y, x + pad + innerW, b1Y + barH)
+        canvas.drawRoundRect(rectF, 4f * s, 4f * s, fillPaint)
+
+        val actX = cx + (comma.actLat / 2.6f).coerceIn(-1f, 1f) * (innerW * 0.5f)
+        fillPaint.color = cyan
+        canvas.drawRect(min(cx, actX), b1Y + 1f, max(cx, actX), b1Y + barH - 1f, fillPaint)
+
+        val desX = cx + (comma.desLat / 2.6f).coerceIn(-1f, 1f) * (innerW * 0.5f)
+        strokePaint.color = amber
+        strokePaint.strokeWidth = 3f * s
+        canvas.drawLine(desX, b1Y - 2f * s, desX, b1Y + barH + 2f * s, strokePaint)
+
+        strokePaint.color = gridColor
+        strokePaint.strokeWidth = 1.2f * s
+        canvas.drawLine(cx, b1Y, cx, b1Y + barH, strokePaint)
+
+        // Bar 2: Torque Output (-100..+100%) with red saturation zones at ±90%
+        val b2Y = y + h - barH - 10f * s
+        fillPaint.color = Color.rgb(30, 41, 59)
+        rectF.set(x + pad, b2Y, x + pad + innerW, b2Y + barH)
+        canvas.drawRoundRect(rectF, 4f * s, 4f * s, fillPaint)
+
+        val satEdgeW = innerW * 0.05f
+        fillPaint.color = Color.argb(80, 239, 68, 68)
+        canvas.drawRect(x + pad, b2Y, x + pad + satEdgeW, b2Y + barH, fillPaint)
+        canvas.drawRect(x + pad + innerW - satEdgeW, b2Y, x + pad + innerW, b2Y + barH, fillPaint)
+
+        val trqX = cx + (comma.steerTrq / 100f).coerceIn(-1f, 1f) * (innerW * 0.5f)
+        fillPaint.color = if (comma.steerSat || abs(comma.steerTrq) >= 88f) red else green
+        canvas.drawRect(min(cx, trqX), b2Y + 1f, max(cx, trqX), b2Y + barH - 1f, fillPaint)
+        strokePaint.color = gridColor
+        strokePaint.strokeWidth = 1.2f * s
+        canvas.drawLine(cx, b2Y, cx, b2Y + barH, strokePaint)
+    }
+
+    private fun drawTripSummaryCard(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        trip: TripSummary,
+        eventMarks: Int,
+        s: Float
+    ) {
+        drawCard(canvas, x, y, x + w, y + h, 9f * s)
+        val pad = 12f * s
+        textPaint.color = textPrimary
+        textPaint.textSize = 15f * s
+        textPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("TRIP SUMMARY", x + pad, y + 20f * s, textPaint)
+
+        textPaint.color = cyan
+        textPaint.textSize = 14f * s
+        textPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(String.format("%.1f mi • %d★", trip.distanceMi, eventMarks), x + w - pad, y + 20f * s, textPaint)
+
+        val row1Y = y + h * 0.58f
+        val row2Y = y + h - 10f * s
+        labelPaint.textSize = 14f * s
+
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = cyan
+        canvas.drawText("Long ${trip.longPct}%", x + pad, row1Y, labelPaint)
+        labelPaint.textAlign = Paint.Align.RIGHT
+        labelPaint.color = violet
+        canvas.drawText("Blendful ${trip.blendfulPct}%", x + w - pad, row1Y, labelPaint)
+
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = if (trip.steerSatCount > 0) amber else green
+        canvas.drawText(String.format("Max %.2fG • Sat %d", trip.peakLatG, trip.steerSatCount), x + pad, row2Y, labelPaint)
+        labelPaint.textAlign = Paint.Align.RIGHT
+        val peakCvt = trip.peakCvtF?.let { "${it.roundToInt()}°" } ?: "--"
+        val peakOil = trip.peakOilF?.let { "${it.roundToInt()}°" } ?: "--"
+        labelPaint.color = textMuted
+        canvas.drawText("CVT $peakCvt Oil $peakOil", x + w - pad, row2Y, labelPaint)
+    }
+
+    private fun drawMirrorToggleBar(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        toggles: TogglesTelemetry,
+        s: Float
+    ) {
+        val items = listOf(
+            Triple("strict_zones", "Strict Zones", toggles.strictZones),
+            Triple("scc_map", "SCC-Map", toggles.sccMap),
+            Triple("scc_vision", "SCC-Vision", toggles.sccVision),
+            Triple("cam_signs", "Cam Signs", toggles.camSigns)
+        )
+        val gap = 6f * s
+        val btnW = (w - gap * (items.size - 1)) / items.size
+        synchronized(this) {
+            toggleHitRects.clear()
+            items.forEachIndexed { idx, (key, label, on) ->
+                val bx = x + idx * (btnW + gap)
+                val r = RectF(bx, y, bx + btnW, y + h)
+                toggleHitRects[key] = r
+                fillPaint.color = if (on) Color.argb(48, 34, 197, 94) else Color.rgb(20, 27, 40)
+                canvas.drawRoundRect(r, 8f * s, 8f * s, fillPaint)
+                strokePaint.color = if (on) green else cardBorder
+                strokePaint.strokeWidth = if (on) 2.0f * s else 1.2f * s
+                canvas.drawRoundRect(r, 8f * s, 8f * s, strokePaint)
+
+                fillPaint.color = if (on) green else Color.rgb(100, 116, 139)
+                canvas.drawCircle(bx + 12f * s, r.centerY(), 4.5f * s, fillPaint)
+
+                textPaint.color = if (on) textPrimary else textMuted
+                textPaint.textSize = 14f * s
+                textPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText(trimToWidth(label, btnW - 22f * s, textPaint), r.centerX() + 5f * s, r.centerY() + 5f * s, textPaint)
+            }
         }
-        val cpuCol = when {
-            cur.tune.cpuC >= 80f -> red
-            cur.tune.cpuC >= 68f -> amber
-            else -> green
-        }
-        val battCol = when {
-            cur.tune.battV in 0.1f..12.1f -> red
-            cur.tune.battV in 12.1f..12.6f -> amber
-            else -> green
-        }
-        drawKeyValRow(canvas, devX + 12f * s, dTop, devInnerW, "Lead", leadStr, leadCol, s)
-        drawKeyValRow(canvas, devX + 12f * s, dTop + dStep, devInnerW, "CPU/Fan", String.format("%.0f°C %d%%", cur.tune.cpuC, cur.tune.fanPct), cpuCol, s)
-        drawKeyValRow(canvas, devX + 12f * s, dTop + dStep * 2f, devInnerW, "Battery", String.format("%.2f V", cur.tune.battV), battCol, s)
     }
 
     // -------------------------------------------------------------------------
@@ -1558,18 +2048,39 @@ class DashboardRenderer {
 
         val badgeText = when {
             !z.enabled -> "OFF"
+            z.activeName.isNotBlank() && z.snoozed -> "SNOOZED"
             z.activeName.isNotBlank() -> "ACTIVE"
             else -> "ARMED"
         }
         val badgeColor = when {
             !z.enabled -> textMuted
+            z.activeName.isNotBlank() && z.snoozed -> amber
             z.activeName.isNotBlank() -> red
             else -> green
         }
-        labelPaint.color = badgeColor
-        labelPaint.textSize = 14.5f * s
-        labelPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(badgeText, x + w - pad, headerY, labelPaint)
+        synchronized(this) {
+            if (z.enabled && z.activeName.isNotBlank() && !z.snoozed) {
+                val btnW = 92f * s
+                val btnH = 24f * s
+                val r = RectF(x + w - pad - btnW, y + 6f * s, x + w - pad, y + 6f * s + btnH)
+                zonesSnoozeRect = r
+                fillPaint.color = Color.argb(65, 250, 204, 21)
+                canvas.drawRoundRect(r, 6f * s, 6f * s, fillPaint)
+                strokePaint.color = amber
+                strokePaint.strokeWidth = 1.8f * s
+                canvas.drawRoundRect(r, 6f * s, 6f * s, strokePaint)
+                textPaint.color = amber
+                textPaint.textSize = 13f * s
+                textPaint.textAlign = Paint.Align.CENTER
+                canvas.drawText("SNOOZE", r.centerX(), r.centerY() + 4.5f * s, textPaint)
+            } else {
+                zonesSnoozeRect = null
+                labelPaint.color = badgeColor
+                labelPaint.textSize = 14.5f * s
+                labelPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(badgeText, x + w - pad, headerY, labelPaint)
+            }
+        }
 
         val listTop = y + 34f * s
         val listBottom = y + h - 8f * s
@@ -1746,6 +2257,75 @@ class DashboardRenderer {
         val line2 = trimToWidth(text.substring(cut).trim(), maxW, paint)
         canvas.drawText(line1, x, y, paint)
         canvas.drawText(line2, x, y + lineH, paint)
+    }
+
+    // -------------------------------------------------------------------------
+    // High-Priority Alert Border Flash & Extra Vector Icons
+    // -------------------------------------------------------------------------
+    private fun drawAlertOverlay(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        latest: TelemetryFrame?,
+        s: Float
+    ) {
+        val alert = resolveActiveAlert(latest)
+        if (alert.kind == ActiveAlertKind.NONE) return
+
+        val pulse = (0.55 + 0.45 * sin(System.currentTimeMillis() / 160.0)).toFloat()
+        val baseCol = when (alert.kind) {
+            ActiveAlertKind.ES_GUARD -> red
+            ActiveAlertKind.TORQUE_SAT -> amber
+            ActiveAlertKind.CVT_HOT, ActiveAlertKind.OIL_HOT -> orange
+            ActiveAlertKind.NONE -> return
+        }
+        val borderAlpha = (210f * pulse).roundToInt().coerceIn(80, 240)
+        strokePaint.color = Color.argb(borderAlpha, Color.red(baseCol), Color.green(baseCol), Color.blue(baseCol))
+        strokePaint.strokeWidth = 5.5f * s
+        rectF.set(x + 2.5f * s, y + 2.5f * s, x + w - 2.5f * s, y + h - 2.5f * s)
+        canvas.drawRoundRect(rectF, 11f * s, 11f * s, strokePaint)
+
+        // Compact high-contrast warning pill near top center
+        textPaint.textSize = 14.5f * s
+        textPaint.textAlign = Paint.Align.CENTER
+        val pillW = textPaint.measureText(alert.label) + 26f * s
+        val pillH = 26f * s
+        val px = x + (w - pillW) * 0.5f
+        val py = y + 4f * s
+        rectF.set(px, py, px + pillW, py + pillH)
+        fillPaint.color = Color.argb(230, Color.red(baseCol), Color.green(baseCol), Color.blue(baseCol))
+        canvas.drawRoundRect(rectF, 8f * s, 8f * s, fillPaint)
+        textPaint.color = if (alert.kind == ActiveAlertKind.TORQUE_SAT) Color.rgb(15, 23, 42) else Color.WHITE
+        canvas.drawText(alert.label, rectF.centerX(), rectF.centerY() + 5f * s, textPaint)
+    }
+
+    private fun drawSpeedIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, speedMph: Float, s: Float) {
+        strokePaint.color = cyan
+        strokePaint.strokeWidth = 2.4f * s
+        rectF.set(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(rectF, 150f, 240f, false, strokePaint)
+        val frac = (speedMph / 85f).coerceIn(0f, 1f)
+        val ang = Math.toRadians((150.0 + frac * 240.0))
+        strokePaint.color = amber
+        strokePaint.strokeWidth = 2.8f * s
+        canvas.drawLine(cx, cy, cx + (cos(ang) * r * 0.78).toFloat(), cy + (sin(ang) * r * 0.78).toFloat(), strokePaint)
+        fillPaint.color = textPrimary
+        canvas.drawCircle(cx, cy, 3f * s, fillPaint)
+    }
+
+    private fun drawSlopeIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, gradePct: Float, s: Float) {
+        val angDeg = (-gradePct * 2.5f).coerceIn(-25f, 25f)
+        canvas.save()
+        canvas.rotate(angDeg, cx, cy)
+        strokePaint.color = violet
+        strokePaint.strokeWidth = 2.6f * s
+        canvas.drawLine(cx - r * 0.95f, cy + r * 0.35f, cx + r * 0.95f, cy + r * 0.35f, strokePaint)
+        fillPaint.color = cyan
+        rectF.set(cx - r * 0.55f, cy - r * 0.25f, cx + r * 0.55f, cy + r * 0.22f)
+        canvas.drawRoundRect(rectF, 4f * s, 4f * s, fillPaint)
+        canvas.restore()
     }
 
     // -------------------------------------------------------------------------

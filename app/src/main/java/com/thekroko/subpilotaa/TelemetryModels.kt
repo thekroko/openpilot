@@ -7,6 +7,7 @@ import kotlin.math.sin
 
 enum class DashboardTab(val label: String) {
     COMMA("Comma 4"),
+    SPEED("Speed"),
     CAR("Car / CVT"),
     TUNE("Tune"),
     NAV("Nav"),
@@ -52,6 +53,158 @@ fun resolveLimiterShade(limiter: String, esGuard: Boolean = false, esAeb: Int = 
     if (limiter == "Stock ACC") return LimiterShade.STOCK_ACC
     // Explicitly no shading for "E2E Model", "Manual", or unknown
     return LimiterShade.NONE
+}
+
+enum class ActiveAlertKind {
+    NONE,
+    ES_GUARD,
+    TORQUE_SAT,
+    CVT_HOT,
+    OIL_HOT
+}
+
+data class ActiveAlert(
+    val kind: ActiveAlertKind = ActiveAlertKind.NONE,
+    val label: String = ""
+)
+
+fun resolveActiveAlert(frame: TelemetryFrame?): ActiveAlert {
+    if (frame == null) return ActiveAlert()
+    if (frame.comma.esGuard || frame.comma.esAeb > 0) {
+        return ActiveAlert(ActiveAlertKind.ES_GUARD, if (frame.comma.esAeb > 0) "EYESIGHT AEB" else "ES BRAKE GUARD")
+    }
+    if (frame.comma.steerSat && frame.comma.latActive) {
+        return ActiveAlert(ActiveAlertKind.TORQUE_SAT, "TORQUE SATURATED")
+    }
+    val cvt = frame.car.cvtF
+    if (cvt != null && cvt >= 210f) {
+        return ActiveAlert(ActiveAlertKind.CVT_HOT, "CVT TEMP ${cvt.toInt()}°F")
+    }
+    val oil = frame.car.oilF
+    if (oil != null && oil >= 230f) {
+        return ActiveAlert(ActiveAlertKind.OIL_HOT, "OIL TEMP ${oil.toInt()}°F")
+    }
+    return ActiveAlert()
+}
+
+data class TogglesTelemetry(
+    val strictZones: Boolean = true,
+    val sccMap: Boolean = true,
+    val sccVision: Boolean = true,
+    val camSigns: Boolean = false
+)
+
+data class ThermalSample(
+    val t: Double,
+    val oilF: Float?,
+    val cvtF: Float?,
+    val coolantF: Float?
+)
+
+class ThermalHistory(private val capacity: Int = 200, private val intervalS: Double = 5.0) {
+    private val buf = ArrayDeque<ThermalSample>(capacity)
+    private var lastT: Double = -1e9
+
+    @Synchronized
+    fun pushIfDue(frame: TelemetryFrame) {
+        val t = frame.t
+        if (buf.isNotEmpty() && t >= lastT && (t - lastT) < intervalS) return
+        lastT = t
+        if (buf.size >= capacity) buf.removeFirst()
+        buf.addLast(ThermalSample(t, frame.car.oilF, frame.car.cvtF, frame.car.coolantF))
+    }
+
+    @Synchronized
+    fun clear() {
+        buf.clear()
+        lastT = -1e9
+    }
+
+    @Synchronized
+    fun snapshot(): List<ThermalSample> = buf.toList()
+}
+
+data class TripSummary(
+    val distanceMi: Float = 0f,
+    val longPct: Int = 0,
+    val blendfulPct: Int = 0,
+    val peakLatG: Float = 0f,
+    val maxBrakeMs2: Float = 0f,
+    val peakCvtF: Float? = null,
+    val peakOilF: Float? = null,
+    val steerSatCount: Int = 0,
+    val movingSeconds: Int = 0
+)
+
+class TripTracker {
+    private var totalMoving = 0
+    private var longMoving = 0
+    private var blendfulMoving = 0
+    private var peakLatG = 0f
+    private var maxBrakeMs2 = 0f
+    private var peakCvtF: Float? = null
+    private var peakOilF: Float? = null
+    private var steerSatCount = 0
+    private var prevSteerSat = false
+    private var distanceMi = 0.0
+    private var lastT: Double = -1.0
+    private var movingSecAccum = 0.0
+
+    @Synchronized
+    fun record(frame: TelemetryFrame) {
+        val dt = if (lastT >= 0.0 && frame.t > lastT && (frame.t - lastT) <= 1.5) (frame.t - lastT) else 0.1
+        lastT = frame.t
+        val v = frame.car.vMph
+        if (v >= 2.0f) {
+            distanceMi += v * dt / 3600.0
+            movingSecAccum += dt
+            totalMoving++
+            if (frame.comma.longActive) longMoving++
+            if (frame.comma.bfTrust > 5f) blendfulMoving++
+        }
+        val latG = kotlin.math.abs(frame.comma.actLat) / 9.81f
+        if (latG > peakLatG && latG < 1.5f) peakLatG = latG
+        val decel = -frame.car.aEgo
+        if (decel > maxBrakeMs2 && decel < 12f) maxBrakeMs2 = decel
+        frame.car.cvtF?.let { c -> if (peakCvtF == null || c > peakCvtF!!) peakCvtF = c }
+        frame.car.oilF?.let { o -> if (peakOilF == null || o > peakOilF!!) peakOilF = o }
+        val satNow = frame.comma.steerSat && frame.comma.latActive
+        if (satNow && !prevSteerSat) steerSatCount++
+        prevSteerSat = satNow
+    }
+
+    @Synchronized
+    fun reset() {
+        totalMoving = 0
+        longMoving = 0
+        blendfulMoving = 0
+        peakLatG = 0f
+        maxBrakeMs2 = 0f
+        peakCvtF = null
+        peakOilF = null
+        steerSatCount = 0
+        prevSteerSat = false
+        distanceMi = 0.0
+        lastT = -1.0
+        movingSecAccum = 0.0
+    }
+
+    @Synchronized
+    fun snapshot(): TripSummary {
+        val lp = if (totalMoving > 0) (longMoving * 100 / totalMoving) else 0
+        val bp = if (totalMoving > 0) (blendfulMoving * 100 / totalMoving) else 0
+        return TripSummary(
+            distanceMi = distanceMi.toFloat(),
+            longPct = lp,
+            blendfulPct = bp,
+            peakLatG = peakLatG,
+            maxBrakeMs2 = maxBrakeMs2,
+            peakCvtF = peakCvtF,
+            peakOilF = peakOilF,
+            steerSatCount = steerSatCount,
+            movingSeconds = movingSecAccum.toInt()
+        )
+    }
 }
 
 data class CarTelemetry(
@@ -159,6 +312,7 @@ data class MissingSignInfo(
 data class ZonesTelemetry(
     val enabled: Boolean = true,
     val activeName: String = "",
+    val snoozed: Boolean = false,
     val items: List<StrictZoneInfo> = emptyList(),
     val missingTotal: Int = 0,
     val missingSigns: List<MissingSignInfo> = emptyList()
@@ -169,7 +323,8 @@ data class TelemetryFrame(
     val car: CarTelemetry = CarTelemetry(),
     val comma: CommaTelemetry = CommaTelemetry(),
     val tune: TuneTelemetry = TuneTelemetry(),
-    val zones: ZonesTelemetry = ZonesTelemetry()
+    val zones: ZonesTelemetry = ZonesTelemetry(),
+    val toggles: TogglesTelemetry = TogglesTelemetry()
 )
 
 object TelemetryParser {
@@ -226,9 +381,17 @@ object TelemetryParser {
             val zones = ZonesTelemetry(
                 enabled = zObj?.optBoolean("enabled", true) ?: true,
                 activeName = zObj?.optString("active_name", "") ?: "",
+                snoozed = zObj?.optBoolean("snoozed", false) ?: false,
                 items = zoneItems,
                 missingTotal = zObj?.optInt("missing_total", missingSigns.size) ?: 0,
                 missingSigns = missingSigns
+            )
+            val tObj = root.optJSONObject("toggles")
+            val toggles = TogglesTelemetry(
+                strictZones = tObj?.optBoolean("strict_zones", true) ?: true,
+                sccMap = tObj?.optBoolean("scc_map", true) ?: true,
+                sccVision = tObj?.optBoolean("scc_vision", true) ?: true,
+                camSigns = tObj?.optBoolean("cam_signs", false) ?: false
             )
 
             TelemetryFrame(
@@ -313,7 +476,8 @@ object TelemetryParser {
                     fanPct = u.optInt("fan_pct", 0),
                     battV = u.optDouble("batt_v", 0.0).toFloat()
                 ),
-                zones = zones
+                zones = zones,
+                toggles = toggles
             )
         } catch (_: Exception) {
             null
@@ -394,9 +558,9 @@ class DemoTelemetryGenerator {
                 gear = "D",
                 cvtRatio = (0.82 + 0.55 * max(0.0, wave1)).toFloat(),
                 cvtLock = !brakeEvent,
-                oilF = (198.5 + 1.8 * sin(t * 0.05)).toFloat(),
-                coolantF = (191.0 + 0.9 * sin(t * 0.04)).toFloat(),
-                cvtF = (146.2 + 2.4 * sin(t * 0.03)).toFloat(),
+                oilF = (196.0 + 4.5 * sin(t * 0.04) + (t * 0.02).coerceAtMost(8.0)).toFloat(),
+                coolantF = (191.0 + 1.2 * sin(t * 0.03)).toFloat(),
+                cvtF = (144.0 + 5.5 * sin(t * 0.03) + (t * 0.03).coerceAtMost(12.0)).toFloat(),
                 gradePct = (2.8 * sin(t * 0.22)).toFloat(),
                 pedalPct = 0f,
                 brakeBar = if (brakeEvent) 18.5f else 0f,
@@ -467,10 +631,11 @@ class DemoTelemetryGenerator {
             ),
             zones = ZonesTelemetry(
                 enabled = true,
-                activeName = if (brakeEvent) "Zone A" else "",
+                activeName = if (strictEvent) "Zone A" else "",
+                snoozed = false,
                 items = listOf(
-                    StrictZoneInfo("Zone A", if (brakeEvent) 0.2f else 1.4f, 1600, 25, "25 mph", brakeEvent, brakeEvent),
-                    StrictZoneInfo("Zone B", 5.8f, 1200, 30, "35 mph", false, false),
+                    StrictZoneInfo("Zone A", if (strictEvent) 0.2f else 1.4f, 1600, 25, "25 mph", strictEvent, strictEvent),
+                    StrictZoneInfo("Zone B", 5.8f, 1200, 35, "35 mph", false, false),
                     StrictZoneInfo("Zone C", 11.2f, 1800, 35, "limit", false, false)
                 ),
                 missingTotal = 2,
@@ -478,6 +643,12 @@ class DemoTelemetryGenerator {
                     MissingSignInfo("Sample Highway", 45, 40, 0.84f, 3, "12/27 14:22"),
                     MissingSignInfo("Side Road", 30, 0, 0.79f, 2, "12/26 16:05")
                 )
+            ),
+            toggles = TogglesTelemetry(
+                strictZones = true,
+                sccMap = true,
+                sccVision = true,
+                camSigns = false
             )
         )
     }
