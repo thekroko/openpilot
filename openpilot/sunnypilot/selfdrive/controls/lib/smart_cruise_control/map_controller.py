@@ -20,14 +20,15 @@ ENABLED_STATES = (MapState.enabled, MapState.overriding, *ACTIVE_STATES)
 R = 6373000.0  # approximate radius of earth in meters
 TO_RADIANS = math.pi / 180
 TO_DEGREES = 180 / math.pi
-TARGET_JERK = -0.6  # m/s^3 There's some jounce limits that are not consistent so we're fudging this some
-TARGET_ACCEL = -1.2  # m/s^2 should match up with the long planner limit
+TARGET_JERK = -0.5  # m/s^3 gentler curve slowdown onset
+TARGET_ACCEL = -0.85  # m/s^2 starts easing off ~40% earlier; paired with A_CRUISE_CURVE_MIN (-0.90)
 TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you reach the target velocity. It also helps
                      # reach the target velocity when inaccuracies in the distance modeling logic would cause overshoot.
                      # The value is multiplied against the target velocity to determine the additional distance. This is
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
+MAP_CURVE_SPEED_SCALE = 1.12  # ~sqrt(2.5 / 2.0): scales mapd's ~2.0 m/s^2 target speeds to ~2.5 m/s^2
 
 
 def velocities_from_param(param: str, params: Params):
@@ -139,7 +140,7 @@ class SmartCruiseControlMap:
       target_velocity = forward_points[i]
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
-      tv = target_velocity["velocity"]
+      tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
       if tv > self.v_ego:
         continue
 
@@ -191,7 +192,7 @@ class SmartCruiseControlMap:
         target_velocity = forward_points[i]
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
-        tv = target_velocity["velocity"]
+        tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
         if tv > self.v_ego:
           continue
 

@@ -16,13 +16,43 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
-from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP, LongitudinalPlanSource as LongitudinalPlanSourceSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
-A_CRUISE_MIN = -0.5
+A_CRUISE_MIN = -0.80
+A_CRUISE_CURVE_MIN = -0.90  # gentle curve braking paired with SmartCruiseControlMap TARGET_ACCEL (-0.85 m/s^2)
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+
+# Highway / rural-road passive-drift floor: prevents E2E's mild cruise/hill drift (~-0.10..+0.05 m/s^2) from stalling
+# below set speed when exiting 35 mph zones or on open roads, while preserving 100% of lead-car following, E2E active
+# braking (<= -0.20 m/s^2), curve slowdowns (SCC-V/SCC-M active, curve_offset < 0, or predicted/current curve lat accel
+# >= 1.2..1.8 m/s^2), and <=30 mph town/residential driving.
+HWY_E2E_V_MIN_BP = [13.5, 15.5]          # ~30.2 -> 34.7 mph smooth fade-in
+HWY_E2E_DECEL_BP = [-0.20, 0.00]         # m/s^2: full stock E2E <= -0.20, full passive-drift lift >= 0.00
+HWY_E2E_CURVE_LAT_ACCEL_BP = [1.2, 1.8]  # m/s^2: fade out smoothly in/approaching curves so model curve slowing stays intact
+HWY_E2E_DEFICIT_BP = [1.5, 4.5]          # m/s (~3.4 -> 10.1 mph) below target cruise
+HWY_E2E_RECOVERY_V = [0.20, 0.45]        # m/s^2 (~0.45 -> 1.01 mph/s): calm recovery cap scaled by speed deficit
+
+
+def apply_highway_e2e_cruise_floor(v_ego: float, v_cruise: float, a_cruise: float, raw_a_e2e: float, a_e2e: float,
+                                   should_stop_e2e: bool, curve_offset: float,
+                                   curve_active: bool = False, curve_lat_accel: float = 0.0,
+                                   has_lead: bool = False) -> float:
+  if has_lead or should_stop_e2e or curve_offset < 0.0 or curve_active or a_cruise <= a_e2e:
+    return a_e2e
+  v_weight = float(np.interp(v_ego, HWY_E2E_V_MIN_BP, [0.0, 1.0]))
+  e2e_weight = float(np.interp(min(raw_a_e2e, a_e2e), HWY_E2E_DECEL_BP, [0.0, 1.0]))
+  curve_weight = float(np.interp(abs(curve_lat_accel), HWY_E2E_CURVE_LAT_ACCEL_BP, [1.0, 0.0]))
+  weight = v_weight * e2e_weight * curve_weight
+  if weight <= 0.0:
+    return a_e2e
+  recovery_cap = float(np.interp(max(0.0, v_cruise - v_ego), HWY_E2E_DEFICIT_BP, HWY_E2E_RECOVERY_V))
+  floor_target = min(a_cruise, recovery_cap)
+  if floor_target <= a_e2e:
+    return a_e2e
+  return a_e2e + weight * (floor_target - a_e2e)
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -88,6 +118,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # Get new v_cruise and a_target from Smart Cruise Control and Speed Limit Assist
     prev_output_a_target = self.output_a_target  # the cruise law's lower bound, before update_targets reseeds it
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
+    if self.source in (LongitudinalPlanSourceSP.sccMap, LongitudinalPlanSourceSP.sccVision):
+      a_cruise_min = min(a_cruise_min, A_CRUISE_CURVE_MIN)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
@@ -114,13 +146,21 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                                               action_t=action_t)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    raw_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    output_a_target_e2e = self.accel_boost.update(sm, raw_a_target_e2e, curve_offset)
+    if self.CP.openpilotLongitudinalControl:
+      curve_active = bool(self.scc.vision.is_active or self.scc.map.is_active)
+      curve_lat_accel = max(abs(float(self.scc.vision.current_lat_acc)), abs(float(self.scc.vision.max_pred_lat_acc)))
+      has_lead = bool(sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present)
+      output_a_target_e2e = apply_highway_e2e_cruise_floor(v_ego, v_cruise, self.a_cruise, raw_a_target_e2e,
+                                                           output_a_target_e2e, output_should_stop_e2e, curve_offset,
+                                                           curve_active=curve_active, curve_lat_accel=curve_lat_accel,
+                                                           has_lead=has_lead)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),

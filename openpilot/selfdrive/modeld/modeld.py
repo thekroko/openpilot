@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 from collections.abc import Callable, Mapping
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, cast
 import base64
 import ctypes
 import gc
-from functools import cached_property
 import os
 os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
 os.environ.setdefault('AM_POWER_LIMIT', '100')
@@ -36,7 +36,8 @@ from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected, usb_host_connected
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
-from openpilot.common.transformations.camera import DEVICE_CAMERAS
+from openpilot.common.transformations.camera import DEVICE_CAMERAS, view_frame_from_device_frame
+from openpilot.common.transformations.orientation import rot_from_euler
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
@@ -46,6 +47,12 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
+from openpilot.sunnypilot.modeld_v2.blendful import (
+  Blendful,
+  TWO_WAY_MIN_SPEED,
+  TwoWayRoadDetector,
+  detect_double_yellow_center_line,
+)
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 
@@ -56,9 +63,12 @@ LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
 
+ROAD_NAME_HOLD_S = 5.0
+
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
-                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
+                          lat_action_t: float, long_action_t: float, v_ego: float,
+                          blendful: Callable[[float], float] | None = None) -> log.ModelDataV2.Action:
   if 'action' not in model_output:
     plan = model_output['plan'][0]
     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
@@ -73,6 +83,8 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
   else:
     desired_accel = model_output['action'][0,1]
     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
+  if blendful is not None:
+    desired_curvature += blendful(desired_curvature)
   stop = should_stop(v_ego, desired_accel)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   if v_ego > MIN_LAT_CONTROL_SPEED:
@@ -324,7 +336,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay"])
+                  "carControl", "controlsState", "lateralDelay", "liveMapDataSP"])
 
   publish_state = PublishState()
   params = Params()
@@ -338,6 +350,10 @@ def main(demo=False):
 
   model_transform_main = np.zeros((3, 3), dtype=np.float32)
   model_transform_extra = np.zeros((3, 3), dtype=np.float32)
+  camera_from_calib_main: np.ndarray | None = None
+  nv12_stride_main, nv12_y_height_main, _, _ = get_nv12_info(cam_w, cam_h)
+  nv12_uv_offset_main = nv12_stride_main * nv12_y_height_main
+  double_yellow_seen = False
   extrinsics_calibration_seen = False
   buf_main, buf_extra = None, None
   meta_main = FrameMeta()
@@ -356,6 +372,11 @@ def main(demo=False):
 
   DH = DesireHelper()
   RELC = RoadEdgeLaneChangeController()
+  blendful = Blendful()
+  two_way_detector = TwoWayRoadDetector()
+  blendful_param = params.get_bool("Blendful")
+  last_road_name = ""
+  last_road_name_t = float("-inf")
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -402,6 +423,7 @@ def main(demo=False):
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
       main_intrinsics = dc.wide_road.intrinsics if main_wide_camera else dc.narrow_road.intrinsics
       model_transform_main = get_warp_matrix(device_from_calib_euler, main_intrinsics, False).astype(np.float32)
+      camera_from_calib_main = (main_intrinsics @ view_frame_from_device_frame @ rot_from_euler(device_from_calib_euler)).astype(np.float32)
       has_wide_camera = use_extra_client or main_wide_camera
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
@@ -457,6 +479,19 @@ def main(demo=False):
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 
+    if run_count % 20 == 1:
+      blendful_param = params.get_bool("Blendful")
+    now_t = time.monotonic()
+    if sm.seen["liveMapDataSP"]:
+      road_name = str(sm["liveMapDataSP"].roadName).strip()
+      if road_name:
+        last_road_name = road_name
+        last_road_name_t = now_t
+      elif (now_t - last_road_name_t) > ROAD_NAME_HOLD_S:
+        last_road_name = ""
+    else:
+      last_road_name = ""
+
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
@@ -465,7 +500,30 @@ def main(demo=False):
 
       if not sm['carControl'].latActive:
         prev_action.desiredCurvature = sm['controlsState'].curvature
-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
+      if not extrinsics_calibration_seen or camera_from_calib_main is None or v_ego < TWO_WAY_MIN_SPEED:
+        double_yellow_seen = False
+      elif run_count % 4 == 0 and buf_main is not None:
+        try:
+          stride = int(getattr(buf_main, 'stride', 0) or nv12_stride_main)
+          uv_off = int(getattr(buf_main, 'uv_offset', 0) or nv12_uv_offset_main)
+          uv_end = uv_off + stride * (cam_h // 2)
+          raw_nv12 = np.frombuffer(buf_main.data, dtype=np.uint8)
+          if raw_nv12.size >= uv_end and uv_off >= stride * cam_h:
+            y_plane = raw_nv12[:stride * cam_h].reshape((cam_h, stride))[:, :cam_w]
+            uv_plane = raw_nv12[uv_off:uv_end].reshape((cam_h // 2, stride))[:, :cam_w]
+            double_yellow_seen = detect_double_yellow_center_line(y_plane, uv_plane, model_output, camera_from_calib_main)
+          else:
+            double_yellow_seen = False
+        except Exception:
+          double_yellow_seen = False
+      on_two_way_road = two_way_detector.update(model_output, v_ego, last_road_name, double_yellow=double_yellow_seen)
+      blendful_wanted = blendful_param or on_two_way_road
+      blendful_active = blendful_wanted and desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
+      blendful_running = blendful_wanted or abs(blendful.curvature) > 1e-6
+      action = get_action_from_model(
+        model_output, prev_action, lat_action_t, long_action_t, v_ego,
+        partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_running),
+      )
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
@@ -482,6 +540,13 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      mdv2sp_send.modelDataV2SP.blendfulCurvature = blendful.curvature
+      mdv2sp_send.modelDataV2SP.blendfulTrust = float(blendful.trust)
+      mdv2sp_send.modelDataV2SP.modelCurvature = float(blendful.model_curvature)
+      mdv2sp_send.modelDataV2SP.blendfulGoingAround = bool(blendful.going_around)
+      mdv2sp_send.modelDataV2SP.blendfulLeftProb = blendful.l_prob
+      mdv2sp_send.modelDataV2SP.blendfulRightProb = blendful.r_prob
+      mdv2sp_send.modelDataV2SP.blendfulLaneWidth = float(blendful.lane_width.x)
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)

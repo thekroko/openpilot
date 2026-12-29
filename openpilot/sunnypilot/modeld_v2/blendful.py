@@ -4,6 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import re
 import numpy as np
 
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -19,6 +20,190 @@ LINE_STD = (0.2, 0.6)
 POINT_STD = 0.1
 YIELD = (0.2, 0.45)
 X_IDXS = np.array(ModelConstants.X_IDXS)
+
+# Single-lane two-way rural road detector (double-yellow center line + outer fog line)
+TWO_WAY_MIN_SPEED = 6.70  # m/s (15 mph; handles slow traffic behind lead cars cleanly)
+TWO_WAY_MIN_LINE_PROB = 0.65
+TWO_WAY_MAX_OUTER_RIGHT_PROB = 0.35
+TWO_WAY_LANE_WIDTH_RANGE = (2.3, 3.7)  # m
+TWO_WAY_RIGHT_EDGE_GAP_RANGE = (0.10, 3.60)  # m (allows wide paved bike shoulders; white-line interstates rejected by double-yellow check)
+TWO_WAY_LEFT_EDGE_GAP_RANGE = (1.8, 6.5)  # m (single oncoming lane + left shoulder)
+TWO_WAY_ON_S = 2.5
+TWO_WAY_HOLD_S = 6.0
+DOUBLE_YELLOW_MIN_DU = 5.0
+DOUBLE_YELLOW_MIN_DV = 1.5
+DOUBLE_YELLOW_MIN_CHROMA = 10.0
+DOUBLE_YELLOW_MIN_LUMA = 18.0
+DOUBLE_YELLOW_MIN_CONT = 0.50
+_INTERSTATE_RE = re.compile(
+  r'(?i)(?:\bI[- ]?\d+\b|\binterstate\b|\bturnpike\b|\bthruway\b|\bexpressway\b|\bparkway\b|\bfreeway\b)'
+)
+
+
+def is_interstate_road(road_name: str) -> bool:
+  return bool(road_name and _INTERSTATE_RE.search(road_name))
+
+
+def detect_double_yellow_center_line(y_plane: np.ndarray, uv_plane: np.ndarray,
+                                     model_output: dict[str, np.ndarray],
+                                     cam_from_calib: np.ndarray) -> bool:
+  """Check NV12 Y/UV planes along modelV2's left ego line for a continuous (double) yellow center line.
+
+  Compares U/V chroma along laneLines[1] (x = 6.5..27.5 m) against same-row ego-lane asphalt so it
+  remains robust across dry daylight, wet rain glare, and nighttime headlights while rejecting white
+  lane dividers (du ~ 0) and dashed passing zones (~25% longitudinal continuity).
+  """
+  lane_lines = model_output.get('lane_lines')
+  if lane_lines is None or lane_lines.shape[1] < 3 or lane_lines.shape[2] < 10 or lane_lines.shape[3] < 2:
+    return False
+  h, w = y_plane.shape[:2]
+  if h < 16 or w < 16 or uv_plane.shape[0] < (h // 2) or uv_plane.shape[1] < w:
+    return False
+
+  u_plane = uv_plane[:, 0::2]
+  v_plane = uv_plane[:, 1::2]
+  uh, uw = u_plane.shape[:2]
+
+  y_left = lane_lines[0, 1, :, 0]
+  z_left = lane_lines[0, 1, :, 1]
+  y_right = lane_lines[0, 2, :, 0]
+  n_x = min(12, len(X_IDXS), lane_lines.shape[2])
+
+  hits = 0
+  valid = 0
+  near_hits = 0
+  near_valid = 0
+  for idx in range(6, n_x):
+    x0 = float(X_IDXS[idx])
+    if x0 < 6.5 or x0 > 23.0:
+      continue
+    yl = float(y_left[idx])
+    zl = float(z_left[idx])
+    yr = float(y_right[idx])
+    if not (np.isfinite(yl) and np.isfinite(zl) and np.isfinite(yr)) or (yr - yl) < 2.0:
+      continue
+
+    pts = np.array([
+      [x0, yl, zl],
+      [x0, yl - 0.42, zl],
+      [x0, yl + 0.42, zl],
+      [x0, yl + 0.65, zl],
+      [x0, yr - 0.65, zl],
+    ], dtype=np.float32)
+    proj = cam_from_calib @ pts.T
+    if np.any(proj[2] <= 0.1):
+      continue
+    us = proj[0] / proj[2]
+    vc = int(round(float(proj[1, 0] / proj[2, 0])))
+    if not (2 <= vc < h - 2):
+      continue
+
+    u1, u2 = sorted((max(0, min(w - 1, int(us[1]))), max(0, min(w - 1, int(us[2])))))
+    a1, a2 = sorted((max(0, min(w - 1, int(us[3]))), max(0, min(w - 1, int(us[4])))))
+    if (u2 - u1) < 4 or (a2 - a1) < 6:
+      continue
+
+    cu1 = max(0, u1 // 2)
+    cu2 = min(uw, max(cu1 + 1, u2 // 2))
+    ca1 = max(0, a1 // 2)
+    ca2 = min(uw, max(ca1 + 1, a2 // 2))
+    cv = min(uh - 1, vc // 2)
+    if cu2 <= cu1 or ca2 <= ca1:
+      continue
+
+    valid += 1
+    if x0 <= 19.0:
+      near_valid += 1
+
+    ua = float(np.median(u_plane[cv, ca1:ca2]))
+    va = float(np.median(v_plane[cv, ca1:ca2]))
+    u_s = u_plane[cv, cu1:cu2].astype(np.float32)
+    v_s = v_plane[cv, cu1:cu2].astype(np.float32)
+    y_c = y_plane[vc - 1:vc + 2, cu1 * 2:cu2 * 2:2].mean(axis=0)
+    n = min(len(u_s), len(v_s), len(y_c))
+    if n <= 0:
+      continue
+    du = ua - u_s[:n]
+    dv = v_s[:n] - va
+    if bool(np.any((du >= DOUBLE_YELLOW_MIN_DU) & (dv >= DOUBLE_YELLOW_MIN_DV)
+                   & ((du + dv) >= DOUBLE_YELLOW_MIN_CHROMA) & (y_c[:n] >= DOUBLE_YELLOW_MIN_LUMA))):
+      hits += 1
+      if x0 <= 19.0:
+        near_hits += 1
+
+  if valid < 3:
+    return False
+  cont = hits / valid
+  near_cont = (near_hits / near_valid) if near_valid >= 2 else cont
+  return bool(cont >= DOUBLE_YELLOW_MIN_CONT or (near_valid >= 3 and near_cont >= 0.60 and cont >= 0.40))
+
+
+class TwoWayRoadDetector:
+  """Detect single-lane two-way highways with a double-yellow center line and outer fog line.
+
+  Combines modelV2 two-way geometry with NV12 yellow-line continuity so Blendful activates only
+  on double-yellow two-way highways and stays off on interstates, multi-lane white-line roads,
+  dashed passing zones, and unmarked streets.
+  """
+
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = dt
+    self.active = False
+    self._on_time = 0.0
+    self._off_time = 0.0
+
+  def reset(self) -> None:
+    self.active = False
+    self._on_time = 0.0
+    self._off_time = 0.0
+
+  def update(self, model_output: dict[str, np.ndarray], v_ego: float, road_name: str = "",
+             double_yellow: bool = True) -> bool:
+    if is_interstate_road(road_name):
+      self.reset()
+      return False
+
+    matched = False
+    if double_yellow and v_ego >= TWO_WAY_MIN_SPEED:
+      lane_lines = model_output.get('lane_lines')
+      lane_probs = model_output.get('lane_lines_prob')
+      road_edges = model_output.get('road_edges')
+      if lane_lines is not None and lane_probs is not None and road_edges is not None:
+        lines = lane_lines[0, :, :, 0]
+        probs = lane_probs[0, 1::2]
+        edges = road_edges[0, :, :, 0]
+        if lines.shape[0] >= 4 and probs.shape[0] >= 4 and edges.shape[0] >= 2 and lines.shape[1] > 0:
+          idx = min(4, lines.shape[1] - 1)
+          p_left = float(probs[1])
+          p_right = float(probs[2])
+          p_outer_right = float(probs[3])
+          if p_left >= TWO_WAY_MIN_LINE_PROB and p_right >= TWO_WAY_MIN_LINE_PROB and p_outer_right < TWO_WAY_MAX_OUTER_RIGHT_PROB:
+            y_l = float(lines[1, idx])
+            y_r = float(lines[2, idx])
+            re_l = float(edges[0, idx])
+            re_r = float(edges[1, idx])
+            lane_w = y_r - y_l
+            r_gap = re_r - y_r
+            l_gap = y_l - re_l
+            matched = (
+              TWO_WAY_LANE_WIDTH_RANGE[0] <= lane_w <= TWO_WAY_LANE_WIDTH_RANGE[1]
+              and TWO_WAY_RIGHT_EDGE_GAP_RANGE[0] <= r_gap <= TWO_WAY_RIGHT_EDGE_GAP_RANGE[1]
+              and TWO_WAY_LEFT_EDGE_GAP_RANGE[0] <= l_gap <= TWO_WAY_LEFT_EDGE_GAP_RANGE[1]
+            )
+
+    if matched:
+      self._off_time = 0.0
+      self._on_time = min(self._on_time + self.dt, TWO_WAY_ON_S)
+      if self._on_time >= TWO_WAY_ON_S - 1e-6:
+        self.active = True
+    elif self.active:
+      self._off_time += self.dt
+      if self._off_time >= TWO_WAY_HOLD_S - 1e-6:
+        self.reset()
+    else:
+      self._on_time = max(0.0, self._on_time - 2.0 * self.dt)
+
+    return self.active
 
 
 class Blendful:

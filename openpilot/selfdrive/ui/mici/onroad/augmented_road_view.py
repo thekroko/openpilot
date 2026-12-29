@@ -23,6 +23,7 @@ from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
+  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.gap_line import GapLine
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
   from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
 
@@ -191,11 +192,12 @@ class AugmentedRoadView(CameraView):
                                        text_color=rl.Color(255, 255, 255, 255),
                                        alignment=TextAlignment.LEFT,
                                        alignment_vertical=TextAlignmentVertical.TOP)
-    self._offroad_sublabel = UnifiedLabel("to use sunnypilot", 40, FontWeight.ROMAN,
+    self._offroad_sublabel = UnifiedLabel("to use subpilot", 40, FontWeight.ROMAN,
                                           text_color=rl.Color(255, 255, 255, int(255 * 0.65)),
                                           alignment=TextAlignment.LEFT)
 
     self._fade_texture = gui_app.texture("icons_mici/onroad/onroad_fade.png")
+    self._gap_line = GapLine() if gui_app.sunnypilot_ui() else None
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
@@ -216,11 +218,13 @@ class AugmentedRoadView(CameraView):
     else:
       self._offroad_label.set_text("start the car")
       self._offroad_label.set_font_size(46)
-      self._offroad_sublabel.set_text("to use sunnypilot")
+      self._offroad_sublabel.set_text("to use subpilot")
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    # Don't trigger click callback if bookmark was triggered
+    # Don't trigger click callback if bookmark was triggered or live longitudinal pill consumed tap
     if not self._bookmark_icon.interacting():
+      if hasattr(self._hud_renderer, "handle_live_long_tap") and self._hud_renderer.handle_live_long_tap(mouse_pos):
+        return
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
@@ -264,6 +268,10 @@ class AugmentedRoadView(CameraView):
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
+    if self._gap_line is not None:
+      gap_area = rl.Rectangle(self._content_rect.x, self._content_rect.y,
+                              self._content_rect.width, max(0.0, self._content_rect.height - 82))
+      self._gap_line.draw(self._model_renderer, self._content_rect, gap_area, alert_to_render is None)
 
     # Fade out bottom of overlays for looks
     rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
@@ -281,7 +289,10 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.render(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
-    self._confidence_ball.render(self._content_rect)
+    ball_bottom_pad = 52 if getattr(self._hud_renderer, "_live_long_switch_active", False) else 0
+    ball_rect = rl.Rectangle(self._content_rect.x, self._content_rect.y,
+                             self._content_rect.width, max(0.0, self._content_rect.height - ball_bottom_pad))
+    self._confidence_ball.render(ball_rect)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)

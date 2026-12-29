@@ -199,7 +199,7 @@ class ModularAssistiveDrivingSystem:
       if self.state_machine.state == State.paused:
         self.events_sp.add(EventNameSP.silentLkasEnable)
 
-    if self.lateral_mismatch_counter >= 200:
+    if self.lateral_mismatch_counter >= 18:  # 180 ms at 100 Hz (> 10 Hz pandaStates poll, < ~270 ms Subaru EPS timeout)
       self.events_sp.add(EventNameSP.controlsMismatchLateral)
 
     self.events.remove(EventName.pcmDisable)

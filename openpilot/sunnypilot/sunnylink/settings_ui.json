@@ -638,6 +638,35 @@
                   }
                 }
               ]
+            },
+            {
+              "key": "SubaruEyeSightBrakeGuard",
+              "widget": "toggle",
+              "needs_onroad_cycle": true,
+              "title": "EyeSight Lead-Brake Guard (Alpha Long)",
+              "description": "While using Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight's stereo cameras track a lead car ahead (~2.1 m/s² or harder, ramped), while still letting openpilot brake harder for stop signs and keeping factory EyeSight AEB active at all times.",
+              "visibility": [
+                {
+                  "type": "capability",
+                  "field": "brand",
+                  "equals": "subaru"
+                },
+                {
+                  "type": "capability",
+                  "field": "alpha_long_available",
+                  "equals": true
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                },
+                {
+                  "type": "capability",
+                  "field": "has_longitudinal_control",
+                  "equals": true
+                }
+              ]
             }
           ]
         },
@@ -1360,6 +1389,12 @@
               "widget": "toggle",
               "title": "Display Turn Signals",
               "description": "When enabled, visual turn indicators are drawn on the HUD."
+            },
+            {
+              "key": "ShowSpeedLimitSign",
+              "widget": "toggle",
+              "title": "Display Speed Limit Sign",
+              "description": "Show the map speed limit sign at the top of the driving screen. Independent of Speed Limit Assist Mode."
             },
             {
               "key": "RoadNameToggle",

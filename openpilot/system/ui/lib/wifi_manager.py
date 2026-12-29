@@ -187,11 +187,13 @@ class WifiManager:
     self._last_network_scan: float = 0.0
     self._callback_queue: list[Callable] = []
 
-    self._tethering_ssid = "weedle"
+    self._tethering_ssid = "Comma"
+    self._legacy_tethering_ssid = "weedle"
     if Params is not None:
       dongle_id = Params().get("DongleId")
       if dongle_id:
         self._tethering_ssid += "-" + dongle_id[:4]
+        self._legacy_tethering_ssid += "-" + dongle_id[:4]
 
     # Callbacks
     self._need_auth: list[Callable[[str], None]] = []
@@ -220,6 +222,9 @@ class WifiManager:
       self._state_thread.start()
 
       self._init_connections()
+      if Params is not None and self._legacy_tethering_ssid in self._connections:
+        self.forget_connection(self._legacy_tethering_ssid, block=True)
+        self._init_connections()
       if Params is not None and self._tethering_ssid not in self._connections:
         self._add_tethering_connection()
 

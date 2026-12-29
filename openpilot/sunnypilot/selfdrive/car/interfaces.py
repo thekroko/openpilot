@@ -8,10 +8,16 @@ from typing import Any
 
 from opendbc.car import structs
 from opendbc.car.interfaces import CarInterfaceBase
+from opendbc.sunnypilot.car.subaru.values_ext import SubaruFlagsSP, SubaruSafetyFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import set_speed_limit_assist_availability
+from openpilot.sunnypilot.system.user_defaults import (
+  SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
+  SUBARU_LIVE_LONG_SWITCH_KEY,
+  get_subpilot_pref,
+)
 
 from openpilot.sunnypilot.sunnylink.statsd import STATSLOGSP
 
@@ -53,6 +59,12 @@ def _initialize_intelligent_cruise_button_management(CP: structs.CarParams, CP_S
   icbm_enabled = params.get_bool("IntelligentCruiseButtonManagement")
   if icbm_enabled and CP_SP.intelligentCruiseButtonManagementAvailable and not CP.openpilotLongitudinalControl:
     CP_SP.pcmCruiseSpeed = False
+  elif CP.brand == "subaru" and CP.openpilotLongitudinalControl and CP.carFingerprint == "SUBARU_ASCENT":
+    if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True):
+      CP_SP.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
+    if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True):
+      CP_SP.flags |= SubaruFlagsSP.LIVE_LONG_SWITCH.value
+      CP_SP.safetyParam |= SubaruSafetyFlagsSP.LIVE_LONG_SWITCH
 
 
 def _initialize_torque_lateral_control(CI: CarInterfaceBase, CP: structs.CarParams, enforce_torque: bool, nnlc_enabled: bool) -> None:

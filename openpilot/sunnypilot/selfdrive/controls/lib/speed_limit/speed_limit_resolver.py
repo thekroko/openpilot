@@ -15,10 +15,35 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD, get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import LIMIT_MAX_MAP_DATA_AGE, LIMIT_ADAPT_ACC
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy, OffsetType
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.sign_detector import read_camera_speed_limit
+from openpilot.sunnypilot.system.user_defaults import CAMERA_SPEED_LIMIT_DETECTOR_KEY, get_subpilot_pref
 
 SpeedLimitSource = custom.LongitudinalPlanSP.SpeedLimit.Source
 
 ALL_SOURCES = tuple(SpeedLimitSource.schema.enumerants.values())
+
+CAM_OVERRIDE_MIN_FRAMES = 2
+CAM_OVERRIDE_MIN_CONFIDENCE = 0.72
+CAM_OVERRIDE_MIN_DIFF_MPH = 4.5
+
+
+def camera_speed_limit_overrides_map(cam: dict | None, map_limit_ms: float) -> bool:
+  """Return True when a camera-detected speed limit should fill in or override the map limit."""
+  if not cam:
+    return False
+  cam_ms = float(cam.get("speed_limit_ms", 0.0))
+  if cam_ms <= 0.0:
+    return False
+  if map_limit_ms <= 0.0:
+    return True
+  frames = int(cam.get("frames", 0))
+  conf = float(cam.get("confidence", 0.0))
+  diff_mph = abs(cam_ms - map_limit_ms) * CV.MS_TO_MPH
+  return (
+    frames >= CAM_OVERRIDE_MIN_FRAMES
+    and conf >= CAM_OVERRIDE_MIN_CONFIDENCE
+    and diff_mph >= CAM_OVERRIDE_MIN_DIFF_MPH
+  )
 
 
 class SpeedLimitResolver:
@@ -73,6 +98,10 @@ class SpeedLimitResolver:
     self.speed_limit_final = 0.
     self.speed_limit_final_last = 0.
     self.speed_limit_offset = 0.
+    self.ahead_speed_limit = 0.
+    self.ahead_distance = 0.
+    self._lookahead_limit = 0.
+    self._lookahead_trigger_dist = 0.
 
   def update_speed_limit_states(self) -> None:
     self.speed_limit_final = self.speed_limit + self.speed_limit_offset
@@ -119,37 +148,85 @@ class SpeedLimitResolver:
     self._reset_limit_sources(SpeedLimitSource.map)
     self._process_map_data(sm)
 
-  def _process_map_data(self, sm: messaging.SubMaster) -> None:
-    gps_data = sm[self._gps_location_service]
-    map_data = sm['liveMapDataSP']
+  def _get_map_data_age(self, sm: messaging.SubMaster) -> tuple[float, float]:
+    """Return (gps_fix_age_s, map_age_s) using matching clock domains."""
+    now_mono = time.monotonic()
+    recv_time = getattr(sm, 'recv_time', {})
+    log_mono = getattr(sm, 'logMonoTime', {})
 
-    gps_fix_age = time.monotonic() - gps_data.unixTimestampMillis * 1e-3
+    gps_recv = float(recv_time.get(self._gps_location_service, 0.0)) if hasattr(recv_time, 'get') else 0.0
+    gps_mono_ns = int(log_mono.get(self._gps_location_service, 0)) if hasattr(log_mono, 'get') else 0
+    if gps_recv > 0.0:
+      gps_age = max(0.0, now_mono - gps_recv)
+    elif gps_mono_ns > 0:
+      gps_age = max(0.0, now_mono - gps_mono_ns * 1e-9)
+    else:
+      gps_unix_ms = float(getattr(sm[self._gps_location_service], 'unixTimestampMillis', 0.0))
+      gps_age = max(0.0, time.time() - gps_unix_ms * 1e-3) if gps_unix_ms > 0.0 else 0.0
+
+    map_recv = float(recv_time.get('liveMapDataSP', 0.0)) if hasattr(recv_time, 'get') else 0.0
+    map_mono_ns = int(log_mono.get('liveMapDataSP', 0)) if hasattr(log_mono, 'get') else 0
+    if map_recv > 0.0:
+      map_age = max(0.0, now_mono - map_recv)
+    elif map_mono_ns > 0:
+      map_age = max(0.0, now_mono - map_mono_ns * 1e-9)
+    else:
+      map_age = gps_age
+    return gps_age, map_age
+
+  def _process_map_data(self, sm: messaging.SubMaster) -> None:
+    map_data = sm['liveMapDataSP']
+    self.ahead_speed_limit = 0.
+    self.ahead_distance = 0.
+
+    gps_fix_age, map_age = self._get_map_data_age(sm)
     if gps_fix_age > LIMIT_MAX_MAP_DATA_AGE:
+      self._lookahead_limit = 0.
+      self._lookahead_trigger_dist = 0.
       return
 
     speed_limit = map_data.speedLimit if map_data.speedLimitValid else 0.
     next_speed_limit = map_data.speedLimitAhead if map_data.speedLimitAheadValid else 0.
 
-    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit)
+    self._calculate_map_data_limits(sm, speed_limit, next_speed_limit, map_age)
 
-  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float, next_speed_limit: float) -> None:
-    gps_data = sm[self._gps_location_service]
+  def _calculate_map_data_limits(self, sm: messaging.SubMaster, speed_limit: float,
+                                 next_speed_limit: float, map_age: float = 0.0) -> None:
     map_data = sm['liveMapDataSP']
 
-    distance_since_fix = self.v_ego * (time.monotonic() - gps_data.unixTimestampMillis * 1e-3)
+    distance_since_fix = self.v_ego * max(0.0, min(map_age, LIMIT_MAX_MAP_DATA_AGE))
     distance_to_speed_limit_ahead = max(0., map_data.speedLimitAheadDistance - distance_since_fix)
+
+    self.ahead_speed_limit = next_speed_limit if next_speed_limit > 0. else 0.
+    self.ahead_distance = distance_to_speed_limit_ahead if next_speed_limit > 0. else 0.
 
     self.limit_solutions[SpeedLimitSource.map] = speed_limit
     self.distance_solutions[SpeedLimitSource.map] = 0.
 
-    # FIXME-SP: this is not working as expected
-    if 0. < next_speed_limit < self.v_ego:
-      adapt_time = (next_speed_limit - self.v_ego) / LIMIT_ADAPT_ACC
-      adapt_distance = self.v_ego * adapt_time + 0.5 * LIMIT_ADAPT_ACC * adapt_time ** 2
+    if 0. < next_speed_limit and (speed_limit <= 0. or next_speed_limit < speed_limit):
+      adapt_distance = 0.0
+      if next_speed_limit < self.v_ego:
+        adapt_acc = -0.80  # gentle deceleration matched to A_CRUISE_MIN
+        adapt_time = (next_speed_limit - self.v_ego) / adapt_acc
+        lead_buffer_m = min(120.0, max(50.0, 4.5 * self.v_ego))
+        adapt_distance = min(350.0, self.v_ego * adapt_time + 0.5 * adapt_acc * adapt_time ** 2 + lead_buffer_m)
 
-      if distance_to_speed_limit_ahead <= adapt_distance:
+      latched = (
+        self._lookahead_limit > 0.
+        and abs(next_speed_limit - self._lookahead_limit) < 0.2
+        and distance_to_speed_limit_ahead <= self._lookahead_trigger_dist + 30.0
+      )
+      if (adapt_distance > 0.0 and distance_to_speed_limit_ahead <= adapt_distance) or latched:
+        self._lookahead_limit = next_speed_limit
+        self._lookahead_trigger_dist = max(self._lookahead_trigger_dist, adapt_distance)
         self.limit_solutions[SpeedLimitSource.map] = next_speed_limit
         self.distance_solutions[SpeedLimitSource.map] = distance_to_speed_limit_ahead
+      else:
+        self._lookahead_limit = 0.
+        self._lookahead_trigger_dist = 0.
+    else:
+      self._lookahead_limit = 0.
+      self._lookahead_trigger_dist = 0.
 
   def _get_source_solution_according_to_policy(self) -> custom.LongitudinalPlanSP.SpeedLimit.Source:
     sources_for_policy = self._policy_to_sources_map[Policy(self.policy)]
@@ -175,6 +252,13 @@ class SpeedLimitResolver:
     source = self._get_source_solution_according_to_policy()
     speed_limit = self.limit_solutions[source] if source else 0.
     distance = self.distance_solutions[source] if source else 0.
+
+    if get_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, params=self.params):
+      cam = read_camera_speed_limit()
+      if cam is not None and camera_speed_limit_overrides_map(cam, speed_limit):
+        speed_limit = float(cam["speed_limit_ms"])
+        distance = 0.
+        source = SpeedLimitSource.car
 
     return speed_limit, distance, source
 

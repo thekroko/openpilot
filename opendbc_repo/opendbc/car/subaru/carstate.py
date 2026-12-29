@@ -9,6 +9,21 @@ from opendbc.car import CanSignalRateCalculator
 from opendbc.sunnypilot.car.subaru.mads import MadsCarState
 from opendbc.sunnypilot.car.subaru.stop_and_go import SnGCarState
 
+# 250 ms staleness limit at 100 Hz (matches Panda SUBARU_RX_RING_MAX_AGE_US)
+RX_STALE_FRAMES = 25
+
+# Map Subaru EyeSight ES_DashStatus.Cruise_Distance bars (1..4) directly to openpilot LongitudinalPersonality (0..2)
+CRUISE_DISTANCE_TO_PERSONALITY = {
+  1: 0,  # 1 bar -> Aggressive
+  2: 1,  # 2 bars -> Standard
+  3: 2,  # 3 bars -> Relaxed
+  4: 2,  # 4 bars -> Relaxed
+}
+
+# Subaru Global Transmission.Gear (0x48 byte 3) forward paddle-shift / manual CVT gears 1..8
+# (0x89, 0x91, 0x99, 0xa1, 0xa9, 0xb1, 0xb9, 0xc1); P=4, R=3, N=2, D=121 stay handled via DBC VAL_.
+SUBARU_GLOBAL_MANUAL_GEARS = frozenset((137, 145, 153, 161, 169, 177, 185, 193))
+
 
 class CarState(CarStateBase, MadsCarState, SnGCarState):
   def __init__(self, CP, CP_SP):
@@ -19,6 +34,37 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     self.shifter_values = can_define.dv["Transmission"]["Gear"]
 
     self.angle_rate_calulator = CanSignalRateCalculator(50)
+    self._es_distance_age = RX_STALE_FRAMES + 1
+    self._es_brake_age = RX_STALE_FRAMES + 1
+    self._es_status_age = RX_STALE_FRAMES + 1
+    self._brake_pressure_age = RX_STALE_FRAMES + 1
+    self._brake_status_age = RX_STALE_FRAMES + 1
+    self._throttle_age = RX_STALE_FRAMES + 1
+    self._g_sensor_age = RX_STALE_FRAMES + 1
+    self.es_distance_seen = False
+    self.es_brake_seen = False
+    self.es_status_seen = False
+    self.brake_pressure_seen = False
+    self.brake_status_seen = False
+    self.throttle_seen = False
+    self.g_sensor_seen = False
+    self.g_sensor_long = 0.0
+    self.brake_pressure_msg = {}
+    self.brake_status_msg = {}
+    self.throttle_msg = {}
+    self.cruise_set_speed_cluster = 0
+    self.prev_cruise_distance = 0
+    self._pending_personality: int | None = None
+    self.prev_cruise_buttons = {
+      "Cruise_Resume": False,
+      "Cruise_Set": False,
+      "Cruise_Cancel": False,
+    }
+
+  def consume_cruise_distance_personality(self) -> int | None:
+    personality = self._pending_personality
+    self._pending_personality = None
+    return personality
 
   def update(self, can_parsers) -> tuple[structs.CarState, structs.CarStateSP]:
     cp = can_parsers[Bus.pt]
@@ -29,11 +75,30 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     throttle_msg = cp.vl["Throttle"] if not (self.CP.flags & SubaruFlags.HYBRID) else cp_alt.vl["Throttle_Hybrid"]
     ret.gasPressed = throttle_msg["Throttle_Pedal"] > 1e-5
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      self.throttle_msg = copy.copy(cp.vl["Throttle"])
+      if len(cp.vl_all["Throttle"]["COUNTER"]) > 0:
+        self._throttle_age = 0
+      elif self._throttle_age <= RX_STALE_FRAMES:
+        self._throttle_age += 1
+      self.throttle_seen = self._throttle_age <= RX_STALE_FRAMES
     if self.CP.flags & SubaruFlags.PREGLOBAL:
       ret.brakePressed = cp.vl["Brake_Pedal"]["Brake_Pedal"] > 0
     else:
       cp_brakes = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
       ret.brakePressed = cp_brakes.vl["Brake_Status"]["Brake"] == 1
+      self.brake_status_msg = copy.copy(cp_brakes.vl["Brake_Status"])
+      if len(cp_brakes.vl_all["Brake_Status"]["COUNTER"]) > 0:
+        self._brake_status_age = 0
+      elif self._brake_status_age <= RX_STALE_FRAMES:
+        self._brake_status_age += 1
+      self.brake_status_seen = self._brake_status_age <= RX_STALE_FRAMES
+      self.brake_pressure_msg = copy.copy(cp_brakes.vl["Brake_Pressure_L_R"])
+      if len(cp_brakes.vl_all["Brake_Pressure_L_R"]["COUNTER"]) > 0:
+        self._brake_pressure_age = 0
+      elif self._brake_pressure_age <= RX_STALE_FRAMES:
+        self._brake_pressure_age += 1
+      self.brake_pressure_seen = self._brake_pressure_age <= RX_STALE_FRAMES
 
     cp_es_distance = cp_alt if self.CP.flags & (SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID) else cp_cam
     if not (self.CP.flags & SubaruFlags.HYBRID):
@@ -46,6 +111,13 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
         ret.accFaulted = eyesight_fault
 
     cp_wheels = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
+      self.g_sensor_long = float(cp_wheels.vl["G_Sensor"]["Longitudinal"])
+      if len(cp_wheels.vl_all["G_Sensor"]["Longitudinal"]) > 0:
+        self._g_sensor_age = 0
+      elif self._g_sensor_age <= RX_STALE_FRAMES:
+        self._g_sensor_age += 1
+      self.g_sensor_seen = self._g_sensor_age <= RX_STALE_FRAMES
     self.parse_wheel_speeds(ret,
       cp_wheels.vl["Wheel_Speeds"]["FL"],
       cp_wheels.vl["Wheel_Speeds"]["FR"],
@@ -64,7 +136,11 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
 
     cp_transmission = cp_alt if self.CP.flags & SubaruFlags.HYBRID else cp
     can_gear = int(cp_transmission.vl["Transmission"]["Gear"])
-    ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
+    if (not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID))
+        and can_gear in SUBARU_GLOBAL_MANUAL_GEARS):
+      ret.gearShifter = structs.CarState.GearShifter.manumatic
+    else:
+      ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
 
     if not (self.CP.flags & SubaruFlags.LKAS_ANGLE):
       ret.steeringAngleDeg = cp.vl["Steering_Torque"]["Steering_Angle"]
@@ -101,7 +177,14 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.cruiseState.enabled = cp_cruise.vl["CruiseControl"]["Cruise_Activated"] != 0
       ret.cruiseState.available = cp_cruise.vl["CruiseControl"]["Cruise_On"] != 0
-    ret.cruiseState.speed = cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"] * CV.KPH_TO_MS
+    if self.CP.openpilotLongitudinalControl and \
+       not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.GLOBAL_GEN2 | SubaruFlags.HYBRID)):
+      cruise_status_speed = int(cp.vl["Cruise_Status"]["Cruise_Set_Speed"])
+      set_speed_cluster = cruise_status_speed if cruise_status_speed > 0 else int(cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"])
+    else:
+      set_speed_cluster = int(cp_cam.vl["ES_DashStatus"]["Cruise_Set_Speed"])
+    self.cruise_set_speed_cluster = set_speed_cluster
+    ret.cruiseState.speed = set_speed_cluster * CV.KPH_TO_MS
 
     if (self.CP.flags & SubaruFlags.PREGLOBAL and cp.vl["Dash_State2"]["UNITS"] == 1) or \
        (not (self.CP.flags & SubaruFlags.PREGLOBAL) and cp.vl["Dashlights"]["UNITS"] == 1):
@@ -120,12 +203,17 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
     else:
       ret.steerFaultTemporary = cp.vl["Steering_Torque"]["Steer_Warning"] == 1
       ret.cruiseState.nonAdaptive = cp_cam.vl["ES_DashStatus"]["Conventional_Cruise"] == 1
-      ret.cruiseState.standstill = cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3
+      ret.cruiseState.standstill = False if self.CP.openpilotLongitudinalControl else (cp_cam.vl["ES_DashStatus"]["Cruise_State"] == 3)
       ret.stockFcw = (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 1) or \
                      (cp_cam.vl["ES_LKAS_State"]["LKAS_Alert"] == 2)
 
       self.es_lkas_state_msg = copy.copy(cp_cam.vl["ES_LKAS_State"])
       self.es_brake_msg = copy.copy(cp_es_brake.vl["ES_Brake"])
+      if len(cp_es_brake.vl_all["ES_Brake"]["COUNTER"]) > 0:
+        self._es_brake_age = 0
+      elif self._es_brake_age <= RX_STALE_FRAMES:
+        self._es_brake_age += 1
+      self.es_brake_seen = self._es_brake_age <= RX_STALE_FRAMES
 
       # TODO: Hybrid cars don't have ES_Distance, need a replacement
       if not (self.CP.flags & SubaruFlags.HYBRID):
@@ -134,17 +222,48 @@ class CarState(CarStateBase, MadsCarState, SnGCarState):
                        (cp_es_distance.vl["ES_Brake"]["Brake_Pressure"] != 0)
 
         self.es_status_msg = copy.copy(cp_es_brake.vl["ES_Status"])
+        if len(cp_es_brake.vl_all["ES_Status"]["COUNTER"]) > 0:
+          self._es_status_age = 0
+        elif self._es_status_age <= RX_STALE_FRAMES:
+          self._es_status_age += 1
+        self.es_status_seen = self._es_status_age <= RX_STALE_FRAMES
         self.cruise_control_msg = copy.copy(cp_cruise.vl["CruiseControl"])
 
     if not (self.CP.flags & SubaruFlags.HYBRID):
       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
+      if len(cp_es_distance.vl_all["ES_Distance"]["COUNTER"]) > 0:
+        self._es_distance_age = 0
+      elif self._es_distance_age <= RX_STALE_FRAMES:
+        self._es_distance_age += 1
+      self.es_distance_seen = self._es_distance_age <= RX_STALE_FRAMES
 
     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
+    if self.CP.openpilotLongitudinalControl and not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      if len(cp_cam.vl_all["ES_DashStatus"]["COUNTER"]) > 0:
+        cur_dist = int(self.es_dashstatus_msg.get("Cruise_Distance", 0))
+        if cur_dist in CRUISE_DISTANCE_TO_PERSONALITY and cur_dist != self.prev_cruise_distance:
+          self.prev_cruise_distance = cur_dist
+          self._pending_personality = CRUISE_DISTANCE_TO_PERSONALITY[cur_dist]
     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
 
     MadsCarState.update_mads(self, ret, can_parsers)
     SnGCarState.update_sng(self, ret, can_parsers)
+
+    if not (self.CP.flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID)):
+      button_map = (
+        ("Cruise_Resume", structs.CarState.ButtonEvent.Type.accelCruise),
+        ("Cruise_Set", structs.CarState.ButtonEvent.Type.decelCruise),
+        ("Cruise_Cancel", structs.CarState.ButtonEvent.Type.cancel),
+      )
+      cruise_btn_events = []
+      for sig, btn_type in button_map:
+        cur_pressed = bool(self.es_distance_msg.get(sig, 0))
+        if cur_pressed != self.prev_cruise_buttons[sig]:
+          cruise_btn_events.append(structs.CarState.ButtonEvent(pressed=cur_pressed, type=btn_type))
+          self.prev_cruise_buttons[sig] = cur_pressed
+      if cruise_btn_events:
+        ret.buttonEvents = [*ret.buttonEvents, *cruise_btn_events]
 
     return ret, ret_sp
 

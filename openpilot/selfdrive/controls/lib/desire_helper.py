@@ -3,6 +3,8 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeController, AutoLaneChangeMode
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_assist import compute_nav_fork_desire, read_phone_nav_maneuver
+from openpilot.sunnypilot.system.user_defaults import PHONE_NAV_ASSIST_KEY, get_subpilot_pref
 
 LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
@@ -32,6 +34,7 @@ class DesireHelper:
     self.lane_turn_direction = TurnDirection.none
     self.turn_frames = 0
     self.turn_repulse = 98
+    self.fork_frames = 0
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -100,18 +103,40 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
-    self.prev_one_blinker = one_blinker and lateral_active
+    # Steering returning after a temporary EPS fault is not a fresh blinker press
+    self.prev_one_blinker = one_blinker and (lateral_active or carstate.steerFaultTemporary)
 
     if self.lane_turn_direction != TurnDirection.none:
       self.turn_frames += 1
+      self.fork_frames = 0
       self.desire = TURN_DESIRES[self.lane_turn_direction] if self.turn_frames % self.turn_repulse else log.Desire.none
     else:
       self.turn_frames = 0
       self.desire = log.Desire.none
       if self.lane_change_state == LaneChangeState.laneChangeStarting:
+        self.fork_frames = 0
         if self.lane_change_direction == LaneChangeDirection.left:
           self.desire = log.Desire.laneChangeLeft
         elif self.lane_change_direction == LaneChangeDirection.right:
           self.desire = log.Desire.laneChangeRight
+      elif lateral_active and bool(get_subpilot_pref(PHONE_NAV_ASSIST_KEY, True)):
+        nav_data = read_phone_nav_maneuver()
+        fork = compute_nav_fork_desire(
+          v_ego,
+          str(nav_data.get("maneuver", "none")) if nav_data else "none",
+          float(nav_data.get("dist_m", 0.0)) if nav_data else 0.0,
+          carstate.leftBlinker,
+          carstate.rightBlinker,
+        )
+        if fork == "keepLeft":
+          self.fork_frames += 1
+          self.desire = log.Desire.keepLeft if self.fork_frames % self.turn_repulse else log.Desire.none
+        elif fork == "keepRight":
+          self.fork_frames += 1
+          self.desire = log.Desire.keepRight if self.fork_frames % self.turn_repulse else log.Desire.none
+        else:
+          self.fork_frames = 0
+      else:
+        self.fork_frames = 0
 
     self.alc.update_state()

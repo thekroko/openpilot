@@ -11,10 +11,13 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_assist import PhoneNavSpeedController, read_phone_nav_maneuver
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import StrictSpeedZoneController
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
+from openpilot.sunnypilot.system.user_defaults import PHONE_NAV_ASSIST_KEY, STRICT_SPEED_ZONES_KEY, get_subpilot_pref
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -46,6 +49,8 @@ class LongitudinalPlannerSP:
     self.output_v_target = 0.
     self.output_a_target = 0.
     self.stop_hold = StopHold()
+    self.phone_nav = PhoneNavSpeedController(dt=getattr(self, 'dt', 0.05))
+    self.strict_zones = StrictSpeedZoneController(dt=getattr(self, 'dt', 0.05))
 
   # LongitudinalPlanner assigns this every frame: a release shorter than the debounce keeps the stop
   @property
@@ -62,6 +67,7 @@ class LongitudinalPlannerSP:
     v_cruise_cluster = v_cruise_cluster_kph * CV.KPH_TO_MS
 
     long_enabled = sm['carControl'].enabled
+    long_active = bool(sm['carControl'].longActive)
     long_override = sm['carControl'].cruiseControl.override
 
     # Smart Cruise Control
@@ -84,6 +90,44 @@ class LongitudinalPlannerSP:
 
     self.source = min(targets, key=lambda k: targets[k][0])
     self.output_v_target, self.output_a_target = targets[self.source]
+
+    # Phone Nav Assist gentle pre-turn slowdown (strictly slowdown-only cap)
+    self.phone_nav.dt = getattr(self, 'dt', 0.05)
+    nav_enabled = bool(get_subpilot_pref(PHONE_NAV_ASSIST_KEY, True))
+    nav_data = read_phone_nav_maneuver() if nav_enabled else None
+    nav_active, nav_v, nav_a = self.phone_nav.update(
+      nav_enabled, long_active, long_override, v_ego, self.output_v_target, nav_data
+    )
+    if nav_active and nav_v < self.output_v_target:
+      self.output_v_target = nav_v
+      self.output_a_target = min(self.output_a_target, nav_a) if self.output_a_target < 0.0 else nav_a
+      self.source = LongitudinalPlanSource.sccMap
+
+    # Geofenced strict speed-enforcement zones (local on-device config)
+    self.strict_zones.dt = getattr(self, 'dt', 0.05)
+    strict_enabled = bool(get_subpilot_pref(STRICT_SPEED_ZONES_KEY, True))
+    gps_lat, gps_lon = 0.0, 0.0
+    gps_bearing: float | None = None
+    gps_svc = self.resolver._gps_location_service
+    if sm.seen.get(gps_svc, False):
+      gps_msg = sm[gps_svc]
+      if getattr(gps_msg, 'hasFix', False) or abs(float(gps_msg.latitude)) > 1e-4:
+        gps_lat = float(gps_msg.latitude)
+        gps_lon = float(gps_msg.longitude)
+        if v_ego >= 2.0 and (getattr(gps_msg, 'hasFix', False) or float(getattr(gps_msg, 'bearingDeg', 0.0)) != 0.0):
+          gps_bearing = float(gps_msg.bearingDeg)
+    strict_limiting, strict_v, strict_a = self.strict_zones.update(
+      strict_enabled, long_active, long_override, v_ego, self.output_v_target,
+      gps_lat, gps_lon, self.resolver.speed_limit,
+      bearing_deg=gps_bearing,
+      ahead_speed_limit_ms=self.resolver.ahead_speed_limit,
+      ahead_dist_m=self.resolver.ahead_distance,
+    )
+    if strict_limiting and strict_v < self.output_v_target:
+      self.output_v_target = strict_v
+      self.output_a_target = min(self.output_a_target, strict_a) if self.output_a_target < 0.0 else strict_a
+      self.source = LongitudinalPlanSource.speedLimitAssist
+
     return self.output_v_target, self.output_a_target
 
   def _update_curve_speed(self) -> None:

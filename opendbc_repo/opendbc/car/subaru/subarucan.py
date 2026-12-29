@@ -53,21 +53,32 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
 
   if long_enabled:
     values["Cruise_Throttle"] = cruise_throttle
+    # Upper 3 bits of the 16-bit throttle word (always 1 in stock); pin to 1 so an ignored EyeSight
+    # camera wrapping past 8191 cannot carry into 2 and command a full-throttle surge.
+    values["Signal2"] = 1
 
     # Do not disable openpilot on Eyesight Soft Disable, if openpilot is controlling long
     values["Cruise_Soft_Disable"] = 0
     values["Cruise_Fault"] = 0
+    values["Cruise_EPB"] = 0
 
     values["Cruise_Brake_Active"] = brake_cmd
 
   if pcm_cancel_cmd:
     values["Cruise_Cancel"] = 1
     values["Cruise_Throttle"] = 1818 # inactive throttle
+    values["Signal2"] = 1
+    values["Cruise_Brake_Active"] = 0
+    values["Cruise_Set"] = 0
+    values["Cruise_Resume"] = 0
+    values["Cruise_EPB"] = 0
 
   return packer.make_can_msg("ES_Distance", bus, values)
 
 
-def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert, left_line, right_line, left_lane_depart, right_lane_depart):
+def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert, left_line, right_line, left_lane_depart, right_lane_depart,
+                         long_enabled = False, long_active = False, standstill = False,
+                         lat_active = False, cruise_available = False):
   values = {s: es_lkas_state_msg[s] for s in [
     "CHECKSUM",
     "LKAS_Alert_Msg",
@@ -96,6 +107,14 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
   if values["LKAS_Alert"] == 27:
     values["LKAS_Alert"] = 0
 
+  # Under openpilot longitudinal, EyeSight raises a spurious "ACC disengaged" beep whenever cruise drops
+  if values["LKAS_Alert"] == 26 and long_enabled:
+    values["LKAS_Alert"] = 0
+
+  # Under openpilot standstill hold, EyeSight's own ACC state machine beeps after ~2 s asking for the brake pedal
+  if values["LKAS_Alert"] == 24 and long_enabled and long_active and standstill:
+    values["LKAS_Alert"] = 0
+
   # Filter the stock LKAS sending an audible alert when "Keep hands on wheel" alert is active (2020+ models)
   if values["LKAS_Alert"] == 28 and values["LKAS_Alert_Msg"] == 7:
     values["LKAS_Alert"] = 0
@@ -119,19 +138,29 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
     elif right_lane_depart:
       values["LKAS_Alert"] = 11  # Right lane departure dash alert
 
-  if enabled:
-    values["LKAS_ACTIVE"] = 1  # Show LKAS lane lines
-    values["LKAS_Dash_State"] = 2  # Green enabled indicator
-  else:
-    values["LKAS_Dash_State"] = 0  # LKAS Not enabled
+  # Obstacle Detected, flashing red with repeated beeps on the cluster (wins over LDW)
+  if long_enabled and visual_alert == VisualAlert.fcw:
+    values["LKAS_Alert"] = 2
 
-  values["LKAS_Left_Line_Visible"] = int(left_line)
-  values["LKAS_Right_Line_Visible"] = int(right_line)
+  if enabled or lat_active:
+    values["LKAS_ACTIVE"] = 1  # Show LKAS lane lines
+    # Cluster only draws colored lane lines when Enable is set (EyeSight holds these at 0 while openpilot steers)
+    values["LKAS_Left_Line_Enable"] = 1
+    values["LKAS_Right_Line_Enable"] = 1
+
+  # 2 = green (actively steering), 1 = white (standby while cruise main available), 0 = off
+  values["LKAS_Dash_State"] = 2 if lat_active else (1 if (cruise_available or enabled) else 0)
+  # 0 = grey/off, 1 = white (engaged without active steer), 2 = green (actively steering)
+  line_color = 2 if lat_active else (1 if enabled else 0)
+  values["LKAS_Left_Line_Visible"] = line_color if left_line else 0
+  values["LKAS_Right_Line_Visible"] = line_color if right_line else 0
 
   return packer.make_can_msg("ES_LKAS_State", CanBus.main, values)
 
 
-def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible):
+def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, long_active, lead_visible,
+                         cruise_set_speed = 0, brake_lights = False, pcb_off = True,
+                         brake_pressed = False, standstill = False):
   values = {s: dashstatus_msg[s] for s in [
     "CHECKSUM",
     "PCB_Off",
@@ -164,15 +193,27 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
   values["COUNTER"] = frame % 0x10
 
   if long_enabled:
-    values["Cruise_State"] = 0
-    # TODO: Cruise_Activated_dash should respect gas pressed and standstill stock behavior
-    values["Cruise_Activated_Dash"] = enabled
-    values["Cruise_Disengaged_Dash"] = 0
+    # Preserve genuine EyeSight temporary-blind stop (camera can't see) while clearing stale soft-disable/status icon
+    temporary_stop = bool(values["PCB_Off"] and values["LDW_Off"] and values["Cruise_Soft_Disable"])
+    # Bit 0 is HOLD (renders native Subaru HOLD badge on cluster when stopped; 3 would add READY)
+    values["Cruise_State"] = 1 if (long_active and standstill) else 0
+    # Green while openpilot owns gas/brake; white whenever Cruise Main is on in standby or gas override
+    values["Cruise_Activated_Dash"] = int(long_active)
+    values["Cruise_Disengaged_Dash"] = int(bool(values["Cruise_On"]) and not long_active)
     values["Car_Follow"] = int(lead_visible)
 
-    values["PCB_Off"] = 1 # AEB is not preserved, so show the PCB_Off on dash
-    values["LDW_Off"] = 0
+    values["PCB_Off"] = int(pcb_off or temporary_stop)
+    if not (temporary_stop or values["Cruise_Fault"]):
+      values["LDW_Off"] = 0
+    if not temporary_stop:
+      values["Cruise_Soft_Disable"] = 0
+    values["Cruise_Status_Msg"] = 0
     values["Cruise_Fault"] = 0
+    values["Brake_Lights"] = int(bool(values["Brake_Lights"]) or brake_pressed or brake_lights)
+    if values["Cruise_Set_Speed"] == 0 and cruise_set_speed > 0:
+      values["Cruise_Set_Speed"] = cruise_set_speed
+  elif brake_lights or brake_pressed:
+    values["Brake_Lights"] = 1
 
   # Filter stock LKAS disabled and Keep hands on steering wheel OFF alerts
   if values["LKAS_State_Msg"] in (2, 3):
@@ -181,7 +222,7 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
   return packer.make_can_msg("ES_DashStatus", CanBus.main, values)
 
 
-def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brake_value):
+def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brake_value, allow_stock_aeb = False, brake_lights = None):
   values = {s: es_brake_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -196,19 +237,82 @@ def create_es_brake(packer, frame, es_brake_msg, long_enabled, long_active, brak
 
   values["COUNTER"] = frame % 0x10
 
-  if long_enabled:
+  if long_enabled and (not allow_stock_aeb or int(es_brake_msg.get("AEB_Status", 0)) == 0):
     values["Cruise_Brake_Fault"] = 0
+    values["AEB_Status"] = 0
     values["Cruise_Activated"] = long_active
 
     values["Brake_Pressure"] = brake_value
 
     values["Cruise_Brake_Active"] = brake_value > 0
-    values["Cruise_Brake_Lights"] = brake_value >= 70
+    values["Cruise_Brake_Lights"] = (brake_value >= 70) if brake_lights is None else bool(brake_lights)
 
   return packer.make_can_msg("ES_Brake", CanBus.main, values)
 
 
-def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cruise_rpm):
+def create_brake_status(packer, frame, brake_status_msg, es_brake, vdc_brake_active=None):
+  values = {s: brake_status_msg[s] for s in [
+    "CHECKSUM",
+    "Signal1",
+    "ES_Brake",
+    "Signal2",
+    "Brake",
+    "Signal3",
+  ]}
+
+  values["COUNTER"] = frame % 0x10
+  values["ES_Brake"] = int(bool(es_brake))
+  if vdc_brake_active is not None:
+    # Byte 1 bits 6..7 (0xC0) correspond to bits 2..3 (0x0C) of Signal1 (start bit 12)
+    values["Signal1"] = (int(values["Signal1"]) & ~0x0C) | (0x0C if vdc_brake_active else 0x00)
+
+  return packer.make_can_msg("Brake_Status", CanBus.camera, values)
+
+
+def create_brake_pressure_echo(packer, frame, brake_pressure_msg, brake_1=None, brake_2=None):
+  values = {s: brake_pressure_msg[s] for s in [
+    "CHECKSUM",
+    "Signal1",
+    "Steering_Angle",
+    "Signal2",
+    "Brake_1",
+    "Brake_2",
+  ]}
+
+  values["COUNTER"] = frame % 0x10
+  if brake_1 is not None:
+    values["Brake_1"] = int(brake_1)
+  if brake_2 is not None:
+    values["Brake_2"] = int(brake_2)
+
+  return packer.make_can_msg("Brake_Pressure_L_R", CanBus.camera, values)
+
+
+def create_throttle_echo(packer, frame, throttle_msg, throttle_cruise, gas_tap_pedal = 0):
+  values = {s: throttle_msg[s] for s in [
+    "CHECKSUM",
+    "Signal1",
+    "Engine_RPM",
+    "Neutral",
+    "Throttle_Pedal",
+    "Throttle_Cruise",
+    "Throttle_Combo",
+    "Signal3",
+    "Off_Accel",
+  ]}
+
+  values["COUNTER"] = frame % 0x10
+  values["Throttle_Cruise"] = int(throttle_cruise)
+  if values["Throttle_Pedal"] == 0:
+    values["Throttle_Combo"] = int(throttle_cruise)
+  if gas_tap_pedal and values["Throttle_Pedal"] == 0:
+    values["Throttle_Pedal"] = int(gas_tap_pedal)
+    values["Throttle_Combo"] = int(gas_tap_pedal)
+
+  return packer.make_can_msg("Throttle", CanBus.camera, values)
+
+
+def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cruise_rpm, brake_lights = False, cruise_hold = False):
   values = {s: es_status_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -227,6 +331,8 @@ def create_es_status(packer, frame, es_status_msg, long_enabled, long_active, cr
     values["Cruise_Fault"] = 0
 
     values["Cruise_Activated"] = long_active
+    values["Brake_Lights"] = int(brake_lights)
+    values["Cruise_Hold"] = int(cruise_hold)
 
   return packer.make_can_msg("ES_Status", CanBus.main, values)
 

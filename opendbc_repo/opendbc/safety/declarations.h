@@ -355,6 +355,33 @@ typedef struct {
 
   // sunnypilot
   int gas_interceptor_prev;
+  uint32_t subaru_es_distance_ts[2];
+  uint32_t subaru_brake_pressure_ts[4];
+  uint32_t subaru_brake_status_ts[4];
+  uint32_t subaru_throttle_ts[4];
+  uint32_t subaru_es_brake_ts[2];
+  uint32_t subaru_es_status_ts[2];
+  uint8_t subaru_es_distance_count;
+  uint8_t subaru_es_distance_idx;
+  uint8_t subaru_es_distance_data[2][8];
+  uint8_t subaru_brake_pressure_count;
+  uint8_t subaru_brake_pressure_idx;
+  uint8_t subaru_brake_pressure_data[4][8];
+  uint8_t subaru_brake_status_count;
+  uint8_t subaru_brake_status_idx;
+  uint8_t subaru_brake_status_data[4][8];
+  uint8_t subaru_throttle_count;
+  uint8_t subaru_throttle_idx;
+  uint8_t subaru_throttle_data[4][8];
+  uint8_t subaru_es_brake_count;
+  uint8_t subaru_es_brake_idx;
+  uint8_t subaru_es_brake_data[2][8];
+  uint8_t subaru_es_status_count;
+  uint8_t subaru_es_status_idx;
+  uint8_t subaru_es_status_data[2][8];
+  bool subaru_collision_warning;
+  bool subaru_stock_aeb;
+  int subaru_brake;
 
   // MADS, see sunnypilot/mads.h
   ButtonState mads_button_press;
@@ -398,6 +425,7 @@ typedef struct {
   bool nissan_alt_eps;
 
   bool subaru_gen2;
+  bool subaru_longitudinal;
   bool subaru_pg_reversed_driver_torque;
 
   bool tesla_longitudinal;
@@ -427,6 +455,7 @@ typedef struct {
   bool hyundai_ccnc;
 
   bool subaru_stop_and_go;
+  bool subaru_live_long_switch;
 
   bool tesla_fsd_14;
   uint8_t tesla_mads_screen_button_fingers;  // touch points for a MADS button press, 0 = disabled

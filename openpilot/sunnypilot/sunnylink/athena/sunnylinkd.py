@@ -37,6 +37,13 @@ from openpilot.sunnypilot.sunnylink.api import SunnylinkApi
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, get_param_as_byte, save_param_from_base64_encoded_string
 from openpilot.sunnypilot.sunnylink.capabilities import generate_capabilities, CAPABILITY_LABELS, CAR_CAPABILITY_FIELDS
 from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import generate_schema
+from openpilot.sunnypilot.system.user_defaults import (
+  SHOW_SPEED_LIMIT_SIGN_KEY,
+  SUBARU_EYESIGHT_BRAKE_GUARD_KEY,
+  SUBARU_LIVE_LONG_SWITCH_KEY,
+  get_subpilot_pref,
+  set_subpilot_pref,
+)
 
 SUNNYLINK_ATHENA_HOST = os.getenv('SUNNYLINK_ATHENA_HOST', 'wss://athena.sunnylink.ai')
 
@@ -161,8 +168,11 @@ def toggleLogUpload(enabled: bool):
 
 @dispatcher.add_method
 def getParamsAllKeys() -> list[str]:
-  keys: list[str] = [k.decode('utf-8') for k in Params().all_keys()]
-  return [key for key in keys if not is_local_param(key)]
+  keys: list[str] = [k.decode('utf-8') for k in Params().all_keys() if not is_local_param(k.decode('utf-8'))]
+  for virtual_key in (SHOW_SPEED_LIMIT_SIGN_KEY, SUBARU_EYESIGHT_BRAKE_GUARD_KEY, SUBARU_LIVE_LONG_SWITCH_KEY):
+    if virtual_key not in keys:
+      keys.append(virtual_key)
+  return keys
 
 
 @dispatcher.add_method
@@ -204,20 +214,32 @@ def getParams(params_keys: list[str], compression: bool = False) -> str | dict[s
       ParamKeyType.BYTES.value: b"",
     }
 
-    param_keys_validated = [key for key in params_keys if key in available_keys and not is_local_param(key)]
     params_dict: dict[str, list[dict[str, str | bool | int]]] = {"params": []}
-    for key in param_keys_validated:
-      value = get_param_as_byte(key)
-      if value is None:
-        value = get_param_as_byte(key, get_default=True)
-      if value is None:
-        param_type = params.get_type(key)
-        value = zero_values.get(param_type.value, b"")
+    for key in params_keys:
+      if key == SHOW_SPEED_LIMIT_SIGN_KEY:
+        value = b"1" if get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=params, force=True) else b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
+        value = b"1" if get_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, params=params, force=True) else b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key == SUBARU_LIVE_LONG_SWITCH_KEY:
+        value = b"1" if get_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, False, params=params, force=True) else b"0"
+        param_type_val = int(ParamKeyType.BOOL.value)
+      elif key in available_keys and not is_local_param(key):
+        value = get_param_as_byte(key)
+        if value is None:
+          value = get_param_as_byte(key, get_default=True)
+        if value is None:
+          param_type = params.get_type(key)
+          value = zero_values.get(param_type.value, b"")
+        param_type_val = int(params.get_type(key).value)
+      else:
+        continue
 
       params_dict["params"].append({
         "key": key,
         "value": base64.b64encode(gzip.compress(value) if compression else value).decode('utf-8'),
-        "type": int(params.get_type(key).value),
+        "type": param_type_val,
         "is_compressed": compression
       })
 
@@ -238,6 +260,45 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
       cloudlog.warning(f"sunnylinkd.saveParams.blocked: Attempted to modify blocked parameter '{key}'")
       continue
 
+    if key == SHOW_SPEED_LIMIT_SIGN_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        set_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, enabled, params=params, bump_version=False)
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.show_speed_limit_sign.exception {e}")
+      continue
+
+    if key == SUBARU_EYESIGHT_BRAKE_GUARD_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        if params.get_bool("IsOffroad"):
+          set_subpilot_pref(SUBARU_EYESIGHT_BRAKE_GUARD_KEY, enabled, params=params, bump_version=False)
+        else:
+          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruEyeSightBrakeGuard while onroad")
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.subaru_eyesight_brake_guard.exception {e}")
+      continue
+
+    if key == SUBARU_LIVE_LONG_SWITCH_KEY:
+      try:
+        raw = base64.b64decode(value)
+        if compression:
+          raw = gzip.decompress(raw)
+        enabled = raw.decode('utf-8').strip().lower() in ('1', 'true', 'yes')
+        if params.get_bool("IsOffroad"):
+          set_subpilot_pref(SUBARU_LIVE_LONG_SWITCH_KEY, enabled, params=params, bump_version=False)
+        else:
+          cloudlog.warning("sunnylinkd.saveParams: ignored SubaruLiveLongSwitch while onroad")
+      except Exception as e:
+        cloudlog.error(f"sunnylinkd.saveParams.subaru_live_long_switch.exception {e}")
+      continue
+
     try:
       save_param_from_base64_encoded_string(key, value, compression)
     except Exception as e:
@@ -245,8 +306,8 @@ def saveParams(params_to_update: dict[str, str], compression: bool = False) -> N
 
   # Increment version counter for frontend change detection
   try:
-    current = int(params.get("ParamsVersion") or "0")
-    params.put("ParamsVersion", str(current + 1), block=True)
+    current = int(params.get("ParamsVersion") or 0)
+    params.put("ParamsVersion", current + 1, block=True)
   except Exception:
     pass
 

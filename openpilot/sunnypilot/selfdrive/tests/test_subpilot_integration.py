@@ -1,0 +1,669 @@
+"""On-device integration smoke tests for custom subpilot onroad daemons & controllers.
+
+Instantiates and ticks the real classes used by plannerd, controlsd, modeld, telemetryd,
+and manager so AttributeErrors, missing params, or bad SubMaster/Cap'n Proto wiring are
+caught BEFORE rebooting the Comma 4.
+
+Run on-device:
+  PYTHONPATH=/data/openpilot /usr/local/venv/bin/python -m unittest -v \
+    openpilot/sunnypilot/selfdrive/tests/test_subpilot_integration.py
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from opendbc.car.structs import car
+from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.values import CAR
+from opendbc.car.vehicle_model import VehicleModel
+from openpilot.cereal import custom, log
+import openpilot.cereal.messaging as messaging
+from openpilot.common.constants import CV
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.latcontrol_torque import ASCENT_FRICTION_THRESHOLD, LatControlTorque
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+from openpilot.sunnypilot.modeld_v2.blendful import (
+  Blendful,
+  TwoWayRoadDetector,
+  detect_double_yellow_center_line,
+)
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_assist import (
+  nav_maneuver_shm_path,
+  write_phone_nav_maneuver,
+)
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import (
+  SpeedLimitResolver,
+  SpeedLimitSource,
+  camera_speed_limit_overrides_map,
+)
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import (
+  StrictSpeedZoneController,
+  parse_strict_speed_zones,
+  read_strict_zone_state,
+)
+from openpilot.sunnypilot.selfdrive.telemetryd import build_zones_telemetry, handle_client_command
+from openpilot.sunnypilot.system.user_defaults import (
+  CAMERA_SPEED_LIMIT_DETECTOR_KEY,
+  PHONE_NAV_ASSIST_KEY,
+  STRICT_SPEED_ZONES_KEY,
+)
+from openpilot.system.manager import process_config
+
+
+def _ascent_car_params(alpha_long: bool = True):
+  fp = {0: {0x040: 8, 0x048: 8, 0x138: 8, 0x13b: 8, 0x13c: 8, 0x240: 8}, 1: {}, 2: {0x220: 8, 0x221: 8, 0x322: 8}}
+  cp = CarInterface.get_params(CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release=False, docs=False)
+  CarInterface.configure_torque_tune(CAR.SUBARU_ASCENT, cp.lateralTuning)
+  cp_sp = CarInterface.get_params_sp(cp, CAR.SUBARU_ASCENT, fp, [], alpha_long=alpha_long, is_release_sp=False, docs=False)
+  return cp.as_reader(), cp_sp
+
+
+class _MockSubMaster:
+  """Minimal SubMaster stub matching cereal.messaging.SubMaster (no __contains__ / dict methods)."""
+
+  def __init__(self, msgs: dict):
+    self.data = dict(msgs)
+    self.seen = {k: True for k in msgs}
+    self.updated = {k: True for k in msgs}
+    self.valid = {k: True for k in msgs}
+    self.alive = {k: True for k in msgs}
+    self.recv_time = {k: 0.0 for k in msgs}
+    self.logMonoTime = {k: 0 for k in msgs}
+
+  def __getitem__(self, s: str):
+    return self.data[s]
+
+  def all_checks(self, service_list=None) -> bool:
+    return True
+
+
+class TestSubpilotIntegration(unittest.TestCase):
+  def setUp(self):
+    self.cp, self.cp_sp = _ascent_car_params(alpha_long=True)
+    write_phone_nav_maneuver({"active": False})
+
+  def tearDown(self):
+    write_phone_nav_maneuver({"active": False})
+    nav_maneuver_shm_path().unlink(missing_ok=True)
+
+  def test_longitudinal_planner_init_and_update_targets(self):
+    lp = LongitudinalPlanner(self.cp, self.cp_sp)
+    self.assertAlmostEqual(lp.dt, 0.05, places=3)
+
+    cs = car.CarState.new_message(vEgo=22.0, aEgo=0.0, vCruiseCluster=100.0)
+    cc = car.CarControl.new_message(enabled=True, longActive=True)
+    ctrl = log.ControlsState.new_message()
+    ss = log.SelfdriveState.new_message(enabled=True)
+    ss_sp = custom.SelfdriveStateSP.new_message()
+    cs_sp = custom.CarStateSP.new_message()
+    lmd = custom.LiveMapDataSP.new_message()
+    model = log.ModelDataV2.new_message()
+    model.orientationRate.z = [0.0] * 33
+    model.velocity.x = [22.0] * 33
+    model.position.x = [float(i * 3) for i in range(33)]
+    gps = log.GpsLocationData.new_message()
+    sm = _MockSubMaster({
+      "carState": cs,
+      "carControl": cc,
+      "controlsState": ctrl,
+      "selfdriveState": ss,
+      "selfdriveStateSP": ss_sp,
+      "carStateSP": cs_sp,
+      "liveMapDataSP": lmd,
+      "modelV2": model,
+      "gpsLocationExternal": gps,
+      "gpsLocation": gps,
+    })
+
+    # 1. Idle (no phone nav maneuver)
+    vt_idle, _ = lp.update_targets(sm, 22.0, 0.0, 26.0)
+    self.assertGreater(vt_idle, 20.0)
+
+    # 2. Active phone nav turn_right @ 80 m should cleanly slow down without AttributeError
+    write_phone_nav_maneuver({"active": True, "maneuver": "turn_right", "dist_m": 80.0, "road": "Highway 1"})
+    with patch("openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner.get_subpilot_pref",
+               side_effect=lambda k, default=None, **kw: True if k == PHONE_NAV_ASSIST_KEY else default):
+      vt_nav, at_nav = lp.update_targets(sm, 22.0, 0.0, 26.0)
+    self.assertLess(vt_nav, vt_idle)
+    self.assertLessEqual(at_nav, 0.0)
+
+    # 3. Verify cruise decel floor (-0.80) and matched curve decel floor (-0.90)
+    from openpilot.selfdrive.controls.lib.longitudinal_planner import A_CRUISE_CURVE_MIN, A_CRUISE_MIN, get_cruise_accel
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_controller import TARGET_ACCEL as MAP_TARGET_ACCEL
+    self.assertAlmostEqual(A_CRUISE_MIN, -0.80, places=2)
+    self.assertAlmostEqual(A_CRUISE_CURVE_MIN, -0.90, places=2)
+    self.assertAlmostEqual(MAP_TARGET_ACCEL, -0.85, places=2)
+    self.assertAlmostEqual(get_cruise_accel(15.0, 27.0, -0.80, -0.80, 0.05, A_CRUISE_MIN), -0.80, places=2)
+    self.assertAlmostEqual(get_cruise_accel(15.0, 27.0, -0.90, -0.90, 0.05, A_CRUISE_CURVE_MIN), -0.90, places=2)
+
+    # 4. Tick real cereal.messaging.SubMaster (exact plannerd service list) through LongitudinalPlanner.update()
+    from openpilot.common.gps import get_gps_location_service
+    gps_svc = get_gps_location_service(Params())
+    real_sm = messaging.SubMaster([
+      "carControl", "carState", "controlsState", "radarState", "modelV2", "selfdriveState",
+      "vehicleParameters", "liveMapDataSP", "carStateSP", "selfdriveStateSP", gps_svc,
+    ])
+    real_sm.update(0)
+    real_model = log.ModelDataV2.new_message()
+    real_model.position.t = [float(i) * 0.3 for i in range(33)]
+    real_model.position.x = [float(i * 3) for i in range(33)]
+    real_model.velocity.x = [20.0] * 33
+    real_model.acceleration.x = [0.0] * 33
+    real_model.orientationRate.z = [0.0] * 33
+    real_model.init("leadsV3", 3)
+    for lead in real_model.leadsV3:
+      lead.x = [50.0] * 6
+      lead.v = [20.0] * 6
+      lead.a = [0.0] * 6
+      lead.prob = 0.0
+    real_sm.data["modelV2"] = real_model.as_reader()
+    real_sm.seen[gps_svc] = True
+    real_sm.seen["liveMapDataSP"] = True
+    lp.update(real_sm)
+
+  def test_desire_helper_init_and_nav_fork_bias(self):
+    dh = DesireHelper()
+    cs = car.CarState.new_message(vEgo=25.0, leftBlinker=False, rightBlinker=False)
+
+    # Idle -> none
+    dh.update(cs, True, 0.0)
+    self.assertEqual(dh.desire, log.Desire.none)
+
+    # Highway keep_right @ 100 m -> keepRight
+    write_phone_nav_maneuver({"active": True, "maneuver": "keep_right", "dist_m": 100.0, "road": "I-10"})
+    with patch("openpilot.selfdrive.controls.lib.desire_helper.get_subpilot_pref",
+               side_effect=lambda k, default=None, **kw: True if k == PHONE_NAV_ASSIST_KEY else default):
+      dh.update(cs, True, 0.0)
+    self.assertEqual(dh.desire, log.Desire.keepRight)
+
+    # Driver blinker overrides fork bias
+    cs_blink = car.CarState.new_message(vEgo=25.0, leftBlinker=True, rightBlinker=False)
+    dh.update(cs_blink, True, 0.0)
+    self.assertNotEqual(dh.desire, log.Desire.keepRight)
+
+  def test_latcontrol_torque_ascent_init_and_tick(self):
+    ci = CarInterface(self.cp, self.cp_sp)
+    vm = VehicleModel(self.cp)
+    lac = LatControlTorque(self.cp, self.cp_sp, ci, 0.01)
+    self.assertAlmostEqual(lac.friction_threshold, ASCENT_FRICTION_THRESHOLD, places=3)
+    self.assertAlmostEqual(lac.sat_check_min_speed, 5.0, places=2)
+
+    lp_msg = log.VehicleParameters.new_message(valid=True, roll=0.0)
+    for speed in (12.0, 30.0):
+      cs = car.CarState.new_message(vEgo=speed, steeringAngleDeg=2.0)
+      out, _, state = lac.update(True, cs, vm, lp_msg, False, 0.002, None, False, 0.35)
+      self.assertTrue(-1.0 <= out <= 1.0)
+      self.assertIsNotNone(state)
+
+  def test_process_config_predicates_and_telemetryd_submaster(self):
+    params = Params()
+    for proc in process_config.procs:
+      # Exercise every process start predicate both offroad and onroad
+      res_off = proc.should_run(False, params, self.cp)
+      res_on = proc.should_run(True, params, self.cp)
+      self.assertIsInstance(res_off, bool, msg=f"{proc.name} offroad predicate returned non-bool")
+      self.assertIsInstance(res_on, bool, msg=f"{proc.name} onroad predicate returned non-bool")
+
+    # Verify telemetryd's full cereal SubMaster service list matches live schemas (including GPS)
+    from openpilot.common.gps import get_gps_location_service
+    gps_svc = get_gps_location_service(params)
+    sm = messaging.SubMaster([
+      "can", "carState", "carControl", "carOutput", "controlsState",
+      "longitudinalPlan", "longitudinalPlanSP", "drivingModelData", "modelDataV2SP", "radarState",
+      "liveMapDataSP", "lateralTorqueParameters", "lateralDelay", "extrinsicsCalibration",
+      "deviceState", "pandaStates", "selfdriveState", "selfdriveStateSP", gps_svc,
+    ])
+    sm.update(0)
+    self.assertTrue(hasattr(sm[gps_svc], "latitude"))
+    self.assertTrue(hasattr(sm[gps_svc], "longitude"))
+    self.assertTrue(hasattr(sm["drivingModelData"], "laneLineMeta"))
+
+  def test_blendful_init(self):
+    bf = Blendful()
+    self.assertEqual(bf.curvature, 0.0)
+    self.assertEqual(bf.trust, 0.0)
+
+  def test_two_way_road_detector_rural_vs_interstate(self):
+    def _make_out(y_l: float, y_r: float, re_l: float, re_r: float, probs=(0.95, 0.99, 0.99, 0.01)):
+      lines = np.zeros((1, 4, 33, 2), dtype=np.float32)
+      lines[0, 1, :, 0] = y_l
+      lines[0, 2, :, 0] = y_r
+      lprobs = np.zeros((1, 8), dtype=np.float32)
+      lprobs[0, 1::2] = probs
+      edges = np.zeros((1, 2, 33, 2), dtype=np.float32)
+      edges[0, 0, :, 0] = re_l
+      edges[0, 1, :, 0] = re_r
+      return {"lane_lines": lines, "lane_lines_prob": lprobs, "road_edges": edges}
+
+    det = TwoWayRoadDetector(dt=0.05)
+    # 1. Rural 2-way geometry: lane_w=2.96m, r_gap=0.85m, l_gap=3.6m
+    rural = _make_out(-1.48, 1.48, -5.08, 2.33)
+    for _ in range(49):
+      self.assertFalse(det.update(rural, 20.0, "Rural Highway"))
+    self.assertTrue(det.update(rural, 20.0, "Rural Highway"))
+
+    # 2. Brief intersection gap (2.0 s < 4.0 s hold) keeps Blendful active
+    unmarked = _make_out(-1.5, 1.5, -5.0, 2.5, probs=(0.1, 0.2, 0.2, 0.0))
+    for _ in range(40):
+      self.assertTrue(det.update(unmarked, 20.0, "Rural Highway"))
+
+    # 3. Interstate name clears immediately
+    self.assertFalse(det.update(rural, 30.0, "I-10"))
+
+    # 4. Wide paved bike shoulder (2.75 m) triggers WITH double-yellow, stays OFF with white line (Interstate right lane)
+    wide_shoulder = _make_out(-1.68, 1.68, -5.55, 4.43)
+    det_wide = TwoWayRoadDetector(dt=0.05)
+    for _ in range(60):
+      self.assertFalse(det_wide.update(wide_shoulder, 25.0, "", double_yellow=False))
+    for _ in range(50):
+      det_wide.update(wide_shoulder, 9.0, "Rural Highway", double_yellow=True)  # ~20 mph slow traffic
+    self.assertTrue(det_wide.active)
+
+    # 4b. Interstate fast lane (outer-right lane present + narrow left shoulder) never triggers even with solid yellow left line
+    interstate_left_lane = _make_out(-1.68, 1.68, -2.80, 5.20, probs=(0.01, 0.99, 0.99, 0.95))
+    det_fast = TwoWayRoadDetector(dt=0.05)
+    for _ in range(100):
+      self.assertFalse(det_fast.update(interstate_left_lane, 30.0, "", double_yellow=True))
+
+    # 5. Two-way geometry WITHOUT double-yellow center line (double_yellow=False) never triggers
+    det_no_yel = TwoWayRoadDetector(dt=0.05)
+    for _ in range(100):
+      self.assertFalse(det_no_yel.update(rural, 20.0, "Rural Highway", double_yellow=False))
+
+    # 6. Synthetic NV12 camera test: continuous yellow left line -> True; white left line -> False; dashed yellow -> False
+    w, h = 640, 360
+    K = np.array([[540.0, 0.0, w / 2.0], [0.0, 540.0, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+    V = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], dtype=np.float32)
+    cam_m = (K @ V).astype(np.float32)
+    out_cam = _make_out(-1.5, 1.5, -5.0, 2.5)
+    out_cam["lane_lines"][0, :, :, 1] = 1.3  # camera height z=1.3 m
+
+    def _paint_line(u_val: int, v_val: int, y_val: int, dashed: bool = False):
+      yp = np.full((h, w), 90, dtype=np.uint8)
+      uv = np.full((h // 2, w), 128, dtype=np.uint8)
+      from openpilot.sunnypilot.modeld_v2.blendful import X_IDXS
+      for idx in range(6, 14):
+        if dashed and (idx % 4 != 0):
+          continue
+        x0 = float(X_IDXS[idx])
+        p = cam_m @ np.array([x0, -1.5, 1.3], dtype=np.float32)
+        uc, vc = int(round(float(p[0] / p[2]))), int(round(float(p[1] / p[2])))
+        if 3 <= vc < h - 3 and 6 <= uc < w - 6:
+          yp[vc - 2:vc + 3, uc - 4:uc + 5] = y_val
+          uv[vc // 2, (uc - 4) // 2 * 2:(uc + 5) // 2 * 2:2] = u_val
+          uv[vc // 2, (uc - 4) // 2 * 2 + 1:(uc + 5) // 2 * 2 + 1:2] = v_val
+      return yp, uv
+
+    yp_yel, uv_yel = _paint_line(u_val=100, v_val=142, y_val=140, dashed=False)
+    self.assertTrue(detect_double_yellow_center_line(yp_yel, uv_yel, out_cam, cam_m))
+    yp_wht, uv_wht = _paint_line(u_val=128, v_val=128, y_val=200, dashed=False)
+    self.assertFalse(detect_double_yellow_center_line(yp_wht, uv_wht, out_cam, cam_m))
+    yp_dsh, uv_dsh = _paint_line(u_val=100, v_val=142, y_val=140, dashed=True)
+    self.assertFalse(detect_double_yellow_center_line(yp_dsh, uv_dsh, out_cam, cam_m))
+
+  def test_camera_speed_limit_override_and_resolver(self):
+    cam_hi = {"speed_limit_ms": 45.0 * CV.MPH_TO_MS, "speed_limit_mph": 45, "frames": 2, "confidence": 0.78}
+    cam_lo = {"speed_limit_ms": 45.0 * CV.MPH_TO_MS, "speed_limit_mph": 45, "frames": 1, "confidence": 0.85}
+    # Missing map limit: any valid camera detection fills in
+    self.assertTrue(camera_speed_limit_overrides_map(cam_lo, 0.0))
+    # Existing map limit (40 mph): only high-conf >=2-frame detection overrides
+    self.assertFalse(camera_speed_limit_overrides_map(cam_lo, 40.0 * CV.MPH_TO_MS))
+    self.assertTrue(camera_speed_limit_overrides_map(cam_hi, 40.0 * CV.MPH_TO_MS))
+    # Same speed limit (45 vs 45): does not override map
+    self.assertFalse(camera_speed_limit_overrides_map(cam_hi, 45.0 * CV.MPH_TO_MS))
+
+    resolver = SpeedLimitResolver()
+    lmd = custom.LiveMapDataSP.new_message(speedLimitValid=True, speedLimit=40.0 * CV.MPH_TO_MS)
+    cs_sp = custom.CarStateSP.new_message()
+    gps = log.GpsLocationData.new_message(unixTimestampMillis=int(1e15))
+    sm = _MockSubMaster({
+      "carStateSP": cs_sp,
+      "liveMapDataSP": lmd,
+      "gpsLocationExternal": gps,
+      "gpsLocation": gps,
+    })
+    with patch("openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.get_subpilot_pref",
+               side_effect=lambda k, default=None, **kw: True if k == CAMERA_SPEED_LIMIT_DETECTOR_KEY else default), \
+         patch("openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.read_camera_speed_limit",
+               return_value=cam_hi):
+      resolver.update(20.0, sm)
+    self.assertEqual(resolver.source, SpeedLimitSource.car)
+    self.assertAlmostEqual(resolver.speed_limit * CV.MS_TO_MPH, 45.0, places=1)
+
+    # Verify SpeedLimitResolver lookahead triggers early using monotonic clock (not unixTimestampMillis)
+    resolver_ahd = SpeedLimitResolver()
+    lmd_ahd = custom.LiveMapDataSP.new_message(
+      speedLimitValid=True, speedLimit=50.0 * CV.MPH_TO_MS,
+      speedLimitAheadValid=True, speedLimitAhead=35.0 * CV.MPH_TO_MS,
+      speedLimitAheadDistance=220.0,
+    )
+    gps_live = log.GpsLocationData.new_message(unixTimestampMillis=int(1.8e12), hasFix=True)
+    sm_ahd = _MockSubMaster({
+      "carStateSP": cs_sp,
+      "liveMapDataSP": lmd_ahd,
+      "gpsLocationExternal": gps_live,
+      "gpsLocation": gps_live,
+    })
+    import time as _time
+    now_mono = _time.monotonic()
+    now_ns = int(now_mono * 1e9)
+    sm_ahd.recv_time["gpsLocationExternal"] = now_mono
+    sm_ahd.recv_time["gpsLocation"] = now_mono
+    sm_ahd.recv_time["liveMapDataSP"] = now_mono
+    sm_ahd.logMonoTime["gpsLocationExternal"] = now_ns
+    sm_ahd.logMonoTime["gpsLocation"] = now_ns
+    sm_ahd.logMonoTime["liveMapDataSP"] = now_ns
+    with patch("openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.get_subpilot_pref",
+               return_value=False):
+      resolver_ahd.update(50.0 * CV.MPH_TO_MS, sm_ahd)
+    self.assertEqual(resolver_ahd.source, SpeedLimitSource.map)
+    self.assertAlmostEqual(resolver_ahd.speed_limit * CV.MS_TO_MPH, 35.0, places=1)
+    self.assertAlmostEqual(resolver_ahd.ahead_speed_limit * CV.MS_TO_MPH, 35.0, places=1)
+    self.assertGreater(resolver_ahd.ahead_distance, 180.0)
+
+    # Anti-flicker latch: as v_ego slows to 40 mph at 160 m (past instantaneous adapt_dist ~133 m), limit stays 35 mph
+    lmd_mid = custom.LiveMapDataSP.new_message(
+      speedLimitValid=True, speedLimit=50.0 * CV.MPH_TO_MS,
+      speedLimitAheadValid=True, speedLimitAhead=35.0 * CV.MPH_TO_MS,
+      speedLimitAheadDistance=160.0,
+    )
+    sm_ahd.data["liveMapDataSP"] = lmd_mid
+    with patch("openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.get_subpilot_pref",
+               return_value=False):
+      resolver_ahd.update(40.0 * CV.MPH_TO_MS, sm_ahd)
+    self.assertAlmostEqual(resolver_ahd.speed_limit * CV.MS_TO_MPH, 35.0, places=1)
+
+    # Far-away upcoming limit (800 m) does NOT switch early
+    lmd_far = custom.LiveMapDataSP.new_message(
+      speedLimitValid=True, speedLimit=50.0 * CV.MPH_TO_MS,
+      speedLimitAheadValid=True, speedLimitAhead=35.0 * CV.MPH_TO_MS,
+      speedLimitAheadDistance=800.0,
+    )
+    sm_ahd.data["liveMapDataSP"] = lmd_far
+    with patch("openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver.get_subpilot_pref",
+               return_value=False):
+      resolver_ahd.update(50.0 * CV.MPH_TO_MS, sm_ahd)
+    self.assertAlmostEqual(resolver_ahd.speed_limit * CV.MS_TO_MPH, 50.0, places=1)
+
+    # Verify speedsignd clears stale camera sign when crossing an OSM speed-limit boundary
+    from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speedsignd import should_clear_camera_limit_on_map_change
+    active_cam = {"speed_limit_ms": 25.0 * CV.MPH_TO_MS, "map_at_detect_ms": 25.0 * CV.MPH_TO_MS, "detected_mono": 100.0}
+    # Within 5 s grace: adopts OSM boundary transition right after sign without prematurely clearing
+    early_sign = {"speed_limit_ms": 45.0 * CV.MPH_TO_MS, "map_at_detect_ms": 50.0 * CV.MPH_TO_MS, "detected_mono": 100.0}
+    self.assertFalse(should_clear_camera_limit_on_map_change(early_sign, 40.0 * CV.MPH_TO_MS, 103.0))
+    self.assertFalse(should_clear_camera_limit_on_map_change(early_sign, 40.0 * CV.MPH_TO_MS, 108.0))
+    self.assertTrue(should_clear_camera_limit_on_map_change(early_sign, 50.0 * CV.MPH_TO_MS, 108.0))
+    # After 5 s: unchanged OSM map (25 mph) stays active, changed OSM map (40 mph leaving village) clears!
+    self.assertFalse(should_clear_camera_limit_on_map_change(active_cam, 25.0 * CV.MPH_TO_MS, 106.0))
+    self.assertTrue(should_clear_camera_limit_on_map_change(active_cam, 40.0 * CV.MPH_TO_MS, 106.0))
+    # Constant stale OSM (40 mph) vs camera override (45 mph) stays active until OSM changes (50 mph)
+    override_cam = {"speed_limit_ms": 45.0 * CV.MPH_TO_MS, "map_at_detect_ms": 40.0 * CV.MPH_TO_MS, "detected_mono": 100.0}
+    self.assertFalse(should_clear_camera_limit_on_map_change(override_cam, 40.0 * CV.MPH_TO_MS, 120.0))
+    self.assertTrue(should_clear_camera_limit_on_map_change(override_cam, 50.0 * CV.MPH_TO_MS, 120.0))
+
+  def test_telemetryd_mark_event_writes_jsonl(self):
+    with tempfile.TemporaryDirectory() as tmp:
+      marks_file = Path(tmp) / "event_marks.jsonl"
+      snap = {
+        "lat": 10.1234,
+        "lon": 20.5678,
+        "car": {"v_mph": 48.5},
+        "comma": {
+          "road": "State Route 1",
+          "v_cruise": 50.0,
+          "v_target": 44.0,
+          "long_mode": "ALPHA",
+          "limiter": "SCC-Map",
+          "speed_limit": 45,
+          "sl_src": "camera",
+          "op_thr": 2200,
+          "op_brk": 0,
+          "es_brk": 0,
+          "act_lat": 1.15,
+          "bf_trust": 92.0,
+          "nav_maneuver": "none",
+          "nav_dist_m": 0.0,
+        },
+      }
+      res = handle_client_command(
+        json.dumps({"type": "mark_event", "source": "aa", "note": "driver_mark"}),
+        snapshot_ref=snap,
+        marks_path=marks_file,
+      )
+      self.assertEqual(res, "mark_event")
+      lines = marks_file.read_text(encoding="utf-8").strip().splitlines()
+      self.assertEqual(len(lines), 1)
+      rec = json.loads(lines[0])
+      self.assertEqual(rec["road"], "State Route 1")
+      self.assertEqual(rec["speed_limiter"], "SCC-Map")
+      self.assertEqual(rec["speed_limit"], 45)
+      self.assertEqual(rec["sl_src"], "camera")
+      self.assertAlmostEqual(rec["v_mph"], 48.5, places=1)
+
+  def test_strict_speed_zone_controller_and_release(self):
+    zones = parse_strict_speed_zones({
+      "zones": [
+        {"name": "zone_a", "lat": 10.0, "lon": 20.0, "radius_m": 1000, "trigger_limit_mph": 25, "max_cruise_mph": 25},
+        {"name": "zone_b", "lat": 11.0, "lon": 21.0, "radius_m": 1000, "trigger_limit_mph": 30, "max_cruise_mph": 35},
+        {"name": "zone_c", "lat": 12.0, "lon": 22.0, "radius_m": 1000, "trigger_limit_mph": 35, "max_over_limit_mph": 0},
+      ]
+    })
+    self.assertEqual(len(zones), 3)
+
+    with tempfile.TemporaryDirectory() as tmp:
+      shm_path = Path(tmp) / "strict_zone.json"
+      snooze_path = Path(tmp) / "strict_zone_snooze.json"
+      ctrl = StrictSpeedZoneController(dt=0.05, shm_path=shm_path, snooze_path=snooze_path)
+      v_cruise = 50.0 * CV.MPH_TO_MS
+      v_ego = 45.0 * CV.MPH_TO_MS
+
+      # Outside radius with 25 mph sign -> inactive
+      lim, vt, _ = ctrl.update(True, True, False, v_ego, v_cruise, 10.5, 20.5, 25.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(lim)
+      self.assertFalse(ctrl.zone_active)
+      self.assertAlmostEqual(vt, v_cruise, places=2)
+
+      # Inside zone_a with 40 mph sign -> inactive (does not match trigger_limit_mph=25)
+      lim, vt, _ = ctrl.update(True, True, False, v_ego, v_cruise, 10.001, 20.001, 40.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(lim)
+      self.assertFalse(ctrl.zone_active)
+
+      # Inside zone_a with 25 mph sign -> active, caps smoothly toward 25 mph, publishes SHM for red border
+      for _ in range(250):
+        lim, vt, at = ctrl.update(True, True, False, v_ego, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+        v_ego = vt
+      self.assertTrue(lim)
+      self.assertTrue(ctrl.zone_active)
+      self.assertAlmostEqual(vt * CV.MS_TO_MPH, 25.0, places=1)
+      shm = read_strict_zone_state(path=shm_path, force=True)
+      self.assertIsNotNone(shm)
+      self.assertTrue(shm["active"])
+      self.assertTrue(shm["limiting"])
+      self.assertAlmostEqual(shm["max_cruise_mph"], 25.0, places=1)
+
+      # Brief 1.0 s speed-limit dropout inside radius holds active
+      for _ in range(20):
+        lim, vt, _ = ctrl.update(True, True, False, vt, v_cruise, 10.001, 20.001, 0.0, zones=zones)
+      self.assertTrue(ctrl.zone_active)
+      self.assertTrue(lim)
+
+      # Driver gas override stops limiting while keeping red border active
+      lim, vt_ov, _ = ctrl.update(True, True, True, vt, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(lim)
+      self.assertTrue(ctrl.zone_active)
+      self.assertAlmostEqual(vt_ov, v_cruise, places=2)
+
+      # Re-engage inside zone_a then exit via higher speed limit (45 mph) -> red border clears & ramps back to 50 mph
+      ctrl.update(True, True, False, 25.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+      lim_exit, vt_exit, _ = ctrl.update(True, True, False, 25.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 45.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(ctrl.zone_active)
+      self.assertIsNone(read_strict_zone_state(path=shm_path, force=True))
+      self.assertTrue(lim_exit)
+      self.assertGreater(vt_exit, 25.0 * CV.MPH_TO_MS)
+      for _ in range(200):
+        lim_exit, vt_exit, _ = ctrl.update(True, True, False, vt_exit, v_cruise, 10.001, 20.001, 45.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(lim_exit)
+      self.assertAlmostEqual(vt_exit, v_cruise, places=2)
+
+      # Zone B (30 mph trigger -> 35 mph cap) and Zone C (35 mph trigger -> limit+0 = 30 mph on 30 mph sign)
+      lim_b, vt_b, _ = ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 11.0, 21.0, 30.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertTrue(ctrl.zone_active)
+      self.assertAlmostEqual(ctrl.active_cap_mph, 35.0, places=1)
+      ctrl.reset()
+      lim_c, vt_c, _ = ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 12.0, 22.0, 30.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertTrue(ctrl.zone_active)
+      self.assertAlmostEqual(ctrl.active_cap_mph, 30.0, places=1)
+
+      # Verify directional lookahead pre-activates strict zone ahead of sign & radius, and ignores opposite heading
+      ctrl.reset()
+      # Zone A centered at (10.0, 20.0), r=1000 m, trig<=25, cap=25.
+      # Place car ~1150 m west of center (d_lon ~ -0.0105 deg at lat 10), heading EAST (bearing=90 deg) at 50 mph
+      # with 25 mph sign 220 m ahead -> projected point lands ~900 m from center (inside r=1000 m) -> pre-activates!
+      lat_w, lon_w = 10.0, 20.0 - 0.0105
+      lim_ahd, vt_ahd, _ = ctrl.update(
+        True, True, False, 50.0 * CV.MPH_TO_MS, v_cruise,
+        lat_w, lon_w, 45.0 * CV.MPH_TO_MS, zones=zones,
+        bearing_deg=90.0, ahead_speed_limit_ms=25.0 * CV.MPH_TO_MS, ahead_dist_m=220.0,
+      )
+      self.assertTrue(ctrl.zone_active)
+      self.assertTrue(lim_ahd)
+      self.assertAlmostEqual(ctrl.active_cap_mph, 25.0, places=1)
+      self.assertLess(vt_ahd, v_cruise)
+
+      # Brief 1.0 s mapd speedLimitAhead dropout during lookahead-to-entry handoff holds active without throttle pulse
+      for _ in range(20):
+        lim_hold, vt_hold, _ = ctrl.update(
+          True, True, False, vt_ahd, v_cruise,
+          lat_w, lon_w, 45.0 * CV.MPH_TO_MS, zones=zones,
+          bearing_deg=90.0, ahead_speed_limit_ms=0.0, ahead_dist_m=0.0,
+        )
+      self.assertTrue(ctrl.zone_active)
+      self.assertTrue(lim_hold)
+
+      # Unset/high cruise (90 mph) while MADS-only (long_enabled=False) at 40 mph must NOT pre-activate 400 m early
+      ctrl.reset()
+      lat_far, lon_far = 10.0, 20.0 - 0.0122
+      ctrl.update(
+        True, False, False, 40.0 * CV.MPH_TO_MS, 90.0 * CV.MPH_TO_MS,
+        lat_far, lon_far, 45.0 * CV.MPH_TO_MS, zones=zones,
+        bearing_deg=90.0, ahead_speed_limit_ms=25.0 * CV.MPH_TO_MS, ahead_dist_m=400.0,
+      )
+      self.assertFalse(ctrl.zone_active)
+
+      # Same spot heading WEST (bearing=270 deg, away from zone) -> must NOT pre-activate!
+      ctrl.reset()
+      lim_away, vt_away, _ = ctrl.update(
+        True, True, False, 50.0 * CV.MPH_TO_MS, v_cruise,
+        lat_w, lon_w, 45.0 * CV.MPH_TO_MS, zones=zones,
+        bearing_deg=270.0, ahead_speed_limit_ms=25.0 * CV.MPH_TO_MS, ahead_dist_m=220.0,
+      )
+      self.assertFalse(ctrl.zone_active)
+      self.assertFalse(lim_away)
+      self.assertAlmostEqual(vt_away, v_cruise, places=2)
+
+      # Verify 1-tap snooze releases active zone cap smoothly and publishes snoozed=True in SHM
+      from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import write_strict_zone_snooze
+      ctrl.reset()
+      for _ in range(40):
+        ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertTrue(ctrl.limiting)
+      write_strict_zone_snooze("zone_a", duration_s=120.0, path=snooze_path)
+      for _ in range(250):
+        lim_sn, vt_sn, _ = ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertTrue(ctrl.snoozed)
+      self.assertFalse(lim_sn)
+      self.assertAlmostEqual(vt_sn, v_cruise, places=2)
+      shm_sn = read_strict_zone_state(path=shm_path, force=True)
+      self.assertIsNotNone(shm_sn)
+      self.assertTrue(shm_sn["snoozed"])
+
+      # Verify MADS-only (enabled=True, longActive=False) does NOT limit speed while keeping red border active
+      lim_mads, vt_mads, _ = ctrl.update(True, False, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
+      self.assertFalse(lim_mads)
+      self.assertTrue(ctrl.zone_active)
+      self.assertAlmostEqual(vt_mads, v_cruise, places=2)
+      shm_mads = read_strict_zone_state(path=shm_path, force=True)
+      self.assertIsNotNone(shm_mads)
+      self.assertTrue(shm_mads["active"])
+      self.assertFalse(shm_mads["limiting"])
+
+      # Verify telemetryd zones + missing OSM sign payload builder (pure synthetic paths)
+      zpath = Path(tmp) / "zones.json"
+      zpath.write_text(json.dumps({
+        "zones": [
+          {"name": "zone_a", "lat": 10.0, "lon": 20.0, "radius_m": 1500, "trigger_limit_mph": 25, "max_cruise_mph": 25},
+          {"name": "zone_c", "lat": 12.0, "lon": 22.0, "radius_m": 1000, "trigger_limit_mph": 35, "max_over_limit_mph": 0},
+        ]
+      }), encoding="utf-8")
+      mpath = Path(tmp) / "missing.jsonl"
+      mpath.write_text(
+        json.dumps({"timestamp_utc": "2026-12-27T14:22:00Z", "road_name": "Sample Rd", "speed_limit_mph": 30, "confidence": 0.85, "frames": 3, "map_had_limit": False}) + "\n"
+        + json.dumps({"timestamp_utc": "2026-12-27T15:05:00Z", "road_name": "Test Ave", "speed_limit_mph": 45, "osm_speed_limit_mph": 40, "confidence": 0.78, "frames": 2, "map_had_limit": True}) + "\n",
+        encoding="utf-8",
+      )
+      zp = build_zones_telemetry(10.001, 20.001, True, {"active": True, "limiting": True, "name": "zone_a"}, zones_path=zpath, missing_path=mpath)
+      self.assertEqual(zp["active_name"], "zone_a")
+      self.assertEqual(len(zp["items"]), 2)
+      self.assertTrue(zp["items"][0]["active"])
+      self.assertEqual(zp["items"][0]["cap_text"], "25 mph")
+      self.assertEqual(zp["items"][1]["cap_text"], "limit")
+      self.assertEqual(zp["missing_total"], 2)
+      self.assertEqual(zp["missing_signs"][0]["road"], "Test Ave")
+      self.assertEqual(zp["missing_signs"][0]["osm_mph"], 40)
+      self.assertEqual(zp["missing_signs"][1]["osm_mph"], 0)
+
+      # Verify Slowdown banner triggers Why.LIMIT on None -> strict_limit transition and resets cleanly
+      from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, Why
+      sd = Slowdown()
+      sd.update(10.0, False, 20.0, 20.0, 22.0, None)
+      self.assertIsNone(sd.why)
+      sd.update(10.5, False, 11.2, 18.0, 22.0, 11.2)
+      self.assertEqual(sd.why, Why.LIMIT)
+      sd.update(15.0, False, 20.0, 20.0, 22.0, None)
+      self.assertIsNone(sd.why)
+      sd.update(16.0, False, 11.2, 18.0, 22.0, 11.2)
+      self.assertEqual(sd.why, Why.LIMIT)
+
+  def test_highway_e2e_cruise_floor(self):
+    from openpilot.selfdrive.controls.lib.longitudinal_planner import (
+      HWY_E2E_RECOVERY_V,
+      apply_highway_e2e_cruise_floor,
+    )
+    # <= 30 mph (13.4 m/s): untouched (town / residential / stop-sign driving)
+    self.assertAlmostEqual(
+      apply_highway_e2e_cruise_floor(13.4, 22.3, 1.2, 0.02, 0.02, False, 0.0),
+      0.02, places=3,
+    )
+    # Exiting 35 mph village zone (~34.2 mph = 15.3 m/s -> 50 mph = 22.3 m/s, open road): lifts smoothly near 0.45 cap
+    out_exit = apply_highway_e2e_cruise_floor(15.3, 22.3, 1.19, 0.02, 0.02, False, 0.0)
+    self.assertGreater(out_exit, 0.38)
+    self.assertLessEqual(out_exit, HWY_E2E_RECOVERY_V[-1] + 1e-6)
+    # Cruising just 1.3 mph below a 35 mph limit (15.06 -> 15.65 m/s) with mild negative E2E (-0.07): stays calm (no surge)
+    out_hold = apply_highway_e2e_cruise_floor(15.06, 15.65, 0.58, -0.07, -0.07, False, 0.0)
+    self.assertLess(out_hold, 0.12)
+    # Full open-highway recovery (>= 15.5 m/s, large deficit, neutral E2E): hits 0.45 m/s^2 cap
+    self.assertAlmostEqual(
+      apply_highway_e2e_cruise_floor(18.0, 25.0, 1.2, 0.0, 0.0, False, 0.0),
+      HWY_E2E_RECOVERY_V[-1], places=3,
+    )
+    # Lead car present: 100% untouched (never fights E2E behind traffic)
+    self.assertAlmostEqual(
+      apply_highway_e2e_cruise_floor(18.0, 25.0, 1.2, 0.0, 0.0, False, 0.0, has_lead=True),
+      0.0, places=3,
+    )
+    # Active E2E braking (<= -0.20 m/s^2), stop, SCC curve active, curve_offset < 0, or high lat accel: untouched
+    self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, -0.25, -0.25, False, 0.0), -0.25, places=3)
+    self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, True, 0.0), 0.0, places=3)
+    self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, False, -0.2), 0.0, places=3)
+    self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, False, 0.0, curve_active=True), 0.0, places=3)
+    self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, False, 0.0, curve_lat_accel=2.0), 0.0, places=3)
+
+
+if __name__ == "__main__":
+  unittest.main()

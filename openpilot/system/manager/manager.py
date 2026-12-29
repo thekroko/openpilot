@@ -22,9 +22,18 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.system.params_migration import run_migration
 
+RESET_CALIBRATION_SENTINEL = "/var/tmp/reset_calibration_requested"
+CALIBRATION_RESET_PROCS = ("calibrationd", "locationd", "torqued", "paramsd", "lagd")
+CALIBRATION_RESET_PARAMS = ("CalibrationParams", "LiveTorqueParameters", "LiveParametersV2", "LiveDelay")
+
 
 def manager_init() -> None:
   save_bootlog()
+
+  try:
+    os.unlink(RESET_CALIBRATION_SENTINEL)
+  except FileNotFoundError:
+    pass
 
   build_metadata = get_build_metadata()
 
@@ -159,6 +168,22 @@ def manager_thread() -> None:
 
     started_prev = started
     ignition_prev = ignition
+
+    if os.path.exists(RESET_CALIBRATION_SENTINEL):
+      try:
+        os.unlink(RESET_CALIBRATION_SENTINEL)
+      except FileNotFoundError:
+        pass
+      if started:
+        cloudlog.warning("Resetting calibration onroad: restarting locationd/calibrationd without cycling card/pandad")
+        for name in CALIBRATION_RESET_PROCS:
+          if name in managed_processes:
+            managed_processes[name].stop(block=False)
+        for name in CALIBRATION_RESET_PROCS:
+          if name in managed_processes:
+            managed_processes[name].stop(block=True)
+      for key in CALIBRATION_RESET_PARAMS:
+        params.remove(key)
 
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
 
