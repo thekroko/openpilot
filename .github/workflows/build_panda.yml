@@ -1,5 +1,6 @@
 name: Build Panda H7 & Run Subaru Safety Tests
 
+# Triggered on Subaru safety/longitudinal or Panda board changes (and rebases onto new staging snapshots)
 on:
   push:
     branches: [subpilot]
