@@ -108,7 +108,7 @@ class ThermalHistory(private val capacity: Int = 200, private val intervalS: Dou
     @Synchronized
     fun pushIfDue(frame: TelemetryFrame) {
         val t = frame.t
-        if (buf.isNotEmpty() && t < lastT - 10.0) {
+        if (buf.isNotEmpty() && t < lastT - 5.0) {
             buf.clear()
             lastT = -1e9
         }
@@ -156,7 +156,7 @@ class TripTracker {
 
     @Synchronized
     fun record(frame: TelemetryFrame) {
-        if (lastT > 10.0 && frame.t < lastT - 10.0) {
+        if (lastT > 5.0 && frame.t < lastT - 5.0) {
             reset()
         }
         val dt = if (lastT >= 0.0 && frame.t > lastT && (frame.t - lastT) <= 1.5) (frame.t - lastT) else 0.1
