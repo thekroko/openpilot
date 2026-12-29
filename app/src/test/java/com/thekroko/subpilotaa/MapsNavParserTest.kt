@@ -105,4 +105,28 @@ class MapsNavParserTest {
         assertEquals("turn_right", parsed!!.maneuver)
         assertEquals("Oak Ave", parsed.road)
     }
+
+    @Test
+    fun limiterShadeLeavesE2eAndManualUnshaded() {
+        assertEquals(LimiterShade.NONE, resolveLimiterShade("E2E Model"))
+        assertEquals(LimiterShade.NONE, resolveLimiterShade("Manual"))
+        assertEquals(LimiterShade.CURVE, resolveLimiterShade("SCC-Map"))
+        assertEquals(LimiterShade.CURVE, resolveLimiterShade("SCC-Vision"))
+        assertEquals(LimiterShade.STRICT_LIMIT, resolveLimiterShade("Strict 35"))
+        assertEquals(LimiterShade.STRICT_LIMIT, resolveLimiterShade("Speed Limit"))
+        assertEquals(LimiterShade.LEAD, resolveLimiterShade("Lead Car"))
+        assertEquals(LimiterShade.NAV_TURN, resolveLimiterShade("Nav Turn"))
+        assertEquals(LimiterShade.CRUISE, resolveLimiterShade("Cruise"))
+        assertEquals(LimiterShade.STOCK_ACC, resolveLimiterShade("Stock ACC"))
+        assertEquals(LimiterShade.ES_GUARD, resolveLimiterShade("E2E Model", esGuard = true))
+        assertEquals(LimiterShade.ES_GUARD, resolveLimiterShade("Cruise", esAeb = 1))
+    }
+
+    @Test
+    fun demoGeneratorPopulatesLaneWidthAndPosition() {
+        val gen = DemoTelemetryGenerator()
+        val f = gen.nextFrame()
+        assertEquals(true, f.comma.laneValid)
+        assertEquals(true, f.comma.laneW > 2.5f && f.comma.laneW < 4.5f)
+    }
 }

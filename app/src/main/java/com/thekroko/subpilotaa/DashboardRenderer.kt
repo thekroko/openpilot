@@ -27,6 +27,7 @@ class DashboardRenderer {
         private const val ASCENT_THR_NEUTRAL = 1818f
         private const val ASCENT_THR_SPAN = 3082f // 1818 -> 4900 max highway safety limit
         private const val ASCENT_BRK_MAX = 780f   // ASCENT_BRAKE_MAX (Panda cap 800)
+        private const val ASCENT_WIDTH_M = 1.93f  // 2020 Subaru Ascent body width (mirrors folded)
     }
 
     // Palette
@@ -68,7 +69,31 @@ class DashboardRenderer {
     private val pathB = Path()
     private val pathC = Path()
     private val pathD = Path()
+    private val pathE = Path()
+    private val pathF = Path()
     private val rectF = RectF()
+
+    private fun limiterShadeFillColor(shade: LimiterShade): Int = when (shade) {
+        LimiterShade.ES_GUARD -> Color.argb(78, 239, 68, 68)
+        LimiterShade.STRICT_LIMIT -> Color.argb(54, 244, 63, 94)
+        LimiterShade.CURVE -> Color.argb(46, 250, 204, 21)
+        LimiterShade.NAV_TURN -> Color.argb(52, 168, 85, 247)
+        LimiterShade.LEAD -> Color.argb(48, 251, 146, 60)
+        LimiterShade.CRUISE -> Color.argb(24, 56, 189, 248)
+        LimiterShade.STOCK_ACC -> Color.argb(28, 34, 197, 94)
+        LimiterShade.NONE -> 0
+    }
+
+    private fun limiterShadeEdgeColor(shade: LimiterShade): Int = when (shade) {
+        LimiterShade.ES_GUARD -> Color.argb(215, 239, 68, 68)
+        LimiterShade.STRICT_LIMIT -> Color.argb(195, 244, 63, 94)
+        LimiterShade.CURVE -> Color.argb(185, 250, 204, 21)
+        LimiterShade.NAV_TURN -> Color.argb(195, 168, 85, 247)
+        LimiterShade.LEAD -> Color.argb(190, 251, 146, 60)
+        LimiterShade.CRUISE -> Color.argb(120, 56, 189, 248)
+        LimiterShade.STOCK_ACC -> Color.argb(135, 34, 197, 94)
+        LimiterShade.NONE -> 0
+    }
 
     private val tabHitRects = mutableMapOf<DashboardTab, RectF>()
     private val navActionHitRects = mutableMapOf<Int, RectF>()
@@ -375,13 +400,13 @@ class DashboardRenderer {
         val x4 = x3 + col3W + gap
         drawCard(canvas, x4, y, x4 + col4W, y + h, 9f * s)
         val lim = cur.comma.limiter
-        val limColor = when (lim) {
-            "ES Guard" -> red
-            "Nav Turn", "SCC-Vision", "SCC-Map", "Speed Limit" -> amber
-            "Lead Car" -> orange
-            "E2E Model" -> violet
-            "Cruise" -> cyan
-            "Stock ACC" -> green
+        val limColor = when {
+            lim == "ES Guard" || lim.startsWith("Strict") -> red
+            lim == "Nav Turn" || lim == "SCC-Vision" || lim == "SCC-Map" || lim == "Speed Limit" -> amber
+            lim == "Lead Car" -> orange
+            lim == "E2E Model" -> violet
+            lim == "Cruise" -> cyan
+            lim == "Stock ACC" -> green
             else -> textMuted
         }
         labelPaint.color = textMuted
@@ -478,6 +503,37 @@ class DashboardRenderer {
         val gw = w - iconW - 12f * s
         val midY = gy + gh * 0.52f
 
+        if (history.size >= 2) {
+            val maxPts = 300
+            val count = history.size
+            val stepX = gw / (maxPts - 1).toFloat()
+            val startIdx = maxPts - count
+
+            // Coalesced background shading per active speed limiter (no shading for E2E Model / Manual)
+            var runShade = LimiterShade.NONE
+            var runStart = 0
+            fun flushShadeRun(endExclusive: Int) {
+                if (runShade == LimiterShade.NONE || endExclusive <= runStart) return
+                val rx0 = (gx + (startIdx + runStart) * stepX - stepX * 0.5f).coerceIn(gx, gx + gw)
+                val rx1 = (gx + (startIdx + endExclusive - 1) * stepX + stepX * 0.5f).coerceIn(gx, gx + gw)
+                if (rx1 <= rx0) return
+                fillPaint.color = limiterShadeFillColor(runShade)
+                canvas.drawRect(rx0, gy, rx1, gy + gh, fillPaint)
+                fillPaint.color = limiterShadeEdgeColor(runShade)
+                canvas.drawRect(rx0, gy, rx1, gy + 3f * s, fillPaint)
+            }
+            for (i in 0 until count) {
+                val f = history[i].comma
+                val sh = resolveLimiterShade(f.limiter, f.esGuard, f.esAeb)
+                if (sh != runShade) {
+                    flushShadeRun(i)
+                    runShade = sh
+                    runStart = i
+                }
+            }
+            flushShadeRun(count)
+        }
+
         strokePaint.color = gridColor
         strokePaint.strokeWidth = 1.3f * s
         canvas.drawLine(gx, midY, gx + gw, midY, strokePaint)
@@ -487,7 +543,7 @@ class DashboardRenderer {
         labelPaint.textSize = 12.5f * s
         labelPaint.textAlign = Paint.Align.LEFT
         labelPaint.color = Color.argb(185, 56, 189, 248)
-        canvas.drawText("GAS", gx + 4f * s, gy + 14f * s, labelPaint)
+        canvas.drawText("GAS", gx + 4f * s, gy + 15f * s, labelPaint)
         labelPaint.color = Color.argb(185, 239, 68, 68)
         canvas.drawText("BRK", gx + 4f * s, gy + gh - 4f * s, labelPaint)
 
@@ -514,11 +570,6 @@ class DashboardRenderer {
             val yEsT = midY - esT * (midY - gy - 3f * s)
             val yOpB = midY + opB * (gy + gh - midY - 3f * s)
             val yEsB = midY + esB * (gy + gh - midY - 3f * s)
-
-            if (f.esGuard || f.esAeb > 0) {
-                fillPaint.color = redFill
-                canvas.drawRect(px - stepX * 0.5f, gy, px + stepX * 0.5f, gy + gh, fillPaint)
-            }
 
             if (i == 0) {
                 pathA.moveTo(px, yOpT)
@@ -600,9 +651,14 @@ class DashboardRenderer {
             s
         )
 
+        val laneBoxW = (if (compact) 56f else 74f) * s
+        val laneGap = 8f * s
         val gx = x + iconW
-        val gw = w - iconW - 12f * s
+        val gw = (w - iconW - laneBoxW - laneGap - 10f * s).coerceAtLeast(80f)
+        val laneBoxX = gx + gw + laneGap
         val midY = gy + gh * 0.5f
+
+        drawLaneMiniGauge(canvas, laneBoxX, gy, laneBoxW, gh, cur.comma, bfOn, s)
 
         strokePaint.color = gridColor
         strokePaint.strokeWidth = 1.3f * s
@@ -610,8 +666,17 @@ class DashboardRenderer {
         canvas.drawLine(gx, gy, gx + gw, gy, strokePaint)
         canvas.drawLine(gx, gy + gh, gx + gw, gy + gh, strokePaint)
 
+        labelPaint.textSize = 11.5f * s
+        labelPaint.textAlign = Paint.Align.LEFT
+        labelPaint.color = Color.argb(150, 168, 184, 206)
+        canvas.drawText("R", gx + 4f * s, gy + 13f * s, labelPaint)
+        canvas.drawText("L", gx + 4f * s, gy + gh - 4f * s, labelPaint)
+        labelPaint.color = Color.argb(200, 192, 132, 252)
+        canvas.drawText("LANE", gx + 17f * s, gy + gh - 4f * s, labelPaint)
+
         if (history.size < 2) return
         val maxLat = 2.6f
+        val maxMeters = 2.6f
         val maxPts = 300
         val count = history.size
         val stepX = gw / (maxPts - 1).toFloat()
@@ -620,6 +685,12 @@ class DashboardRenderer {
         pathA.reset()
         pathB.reset()
         pathC.reset()
+        pathD.reset()
+        pathE.reset()
+        pathF.reset()
+
+        var laneEdgeOpen = false
+        var lanePosOpen = false
 
         for (i in 0 until count) {
             val f = history[i].comma
@@ -627,6 +698,38 @@ class DashboardRenderer {
             val yMod = midY - (f.modLat / maxLat).coerceIn(-1f, 1f) * (gh * 0.46f)
             val yComb = midY - (f.combLat / maxLat).coerceIn(-1f, 1f) * (gh * 0.46f)
             val yAct = midY - (f.actLat / maxLat).coerceIn(-1f, 1f) * (gh * 0.46f)
+
+            if (f.laneW >= 1.8f) {
+                val halfM = (f.laneW * 0.5f / maxMeters).coerceIn(0f, 1f) * (gh * 0.46f)
+                val yREdge = midY - halfM
+                val yLEdge = midY + halfM
+                fillPaint.color = Color.argb(18, 226, 232, 240)
+                val rx0 = (px - stepX * 0.5f).coerceAtLeast(gx)
+                val rx1 = (px + stepX * 0.5f).coerceAtMost(gx + gw)
+                canvas.drawRect(rx0, yREdge, rx1, yLEdge, fillPaint)
+                if (!laneEdgeOpen) {
+                    pathE.moveTo(px, yREdge)
+                    pathF.moveTo(px, yLEdge)
+                    laneEdgeOpen = true
+                } else {
+                    pathE.lineTo(px, yREdge)
+                    pathF.lineTo(px, yLEdge)
+                }
+            } else {
+                laneEdgeOpen = false
+            }
+
+            if (f.laneValid) {
+                val yPos = midY - (f.lanePos / maxMeters).coerceIn(-1f, 1f) * (gh * 0.46f)
+                if (!lanePosOpen) {
+                    pathD.moveTo(px, yPos)
+                    lanePosOpen = true
+                } else {
+                    pathD.lineTo(px, yPos)
+                }
+            } else {
+                lanePosOpen = false
+            }
 
             if (abs(f.bfLat) > 0.02f) {
                 fillPaint.color = cyanFill
@@ -644,6 +747,17 @@ class DashboardRenderer {
             }
         }
 
+        // Subtle lane-width corridor edges (dashed faint white)
+        dashedPaint.strokeWidth = 1.4f * s
+        dashedPaint.color = Color.argb(115, 226, 232, 240)
+        canvas.drawPath(pathE, dashedPaint)
+        canvas.drawPath(pathF, dashedPaint)
+
+        // Car position within lane (violet)
+        strokePaint.strokeWidth = 2.4f * s
+        strokePaint.color = violet
+        canvas.drawPath(pathD, strokePaint)
+
         dashedPaint.strokeWidth = 2.6f * s
         dashedPaint.color = amber
         canvas.drawPath(pathA, dashedPaint)
@@ -655,6 +769,89 @@ class DashboardRenderer {
         strokePaint.strokeWidth = 3.2f * s
         strokePaint.color = cyan
         canvas.drawPath(pathB, strokePaint)
+    }
+
+    private fun drawLaneMiniGauge(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        comma: CommaTelemetry,
+        bfOn: Boolean,
+        s: Float
+    ) {
+        rectF.set(x, y, x + w, y + h)
+        fillPaint.color = Color.rgb(14, 20, 31)
+        canvas.drawRoundRect(rectF, 7f * s, 7f * s, fillPaint)
+        strokePaint.color = cardBorder
+        strokePaint.strokeWidth = 1.2f * s
+        canvas.drawRoundRect(rectF, 7f * s, 7f * s, strokePaint)
+
+        val cx = x + w * 0.5f
+        val hasWidth = comma.laneW >= 1.8f
+
+        // Top: lane width in meters
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 12f * s
+        textPaint.color = if (hasWidth) textPrimary else textMuted
+        val wTxt = if (hasWidth) String.format("%.1fm", comma.laneW) else "--"
+        canvas.drawText(wTxt, cx, y + 13.5f * s, textPaint)
+
+        // Middle: top-down lane lines & proportional car silhouette
+        val laneTop = y + 18f * s
+        val laneBot = y + h - 18f * s
+        val laneH = (laneBot - laneTop).coerceAtLeast(16f)
+        val innerW = (w - 10f * s).coerceAtLeast(24f)
+        val maxSpanM = 4.4f
+        val effW = if (hasWidth) comma.laneW.coerceIn(2.0f, maxSpanM) else 3.3f
+        val halfLanePx = (effW * 0.5f / (maxSpanM * 0.5f)) * (innerW * 0.5f)
+
+        // Faint road fill between lane lines
+        fillPaint.color = if (hasWidth) Color.argb(26, 148, 163, 184) else Color.argb(12, 148, 163, 184)
+        canvas.drawRect(cx - halfLanePx, laneTop, cx + halfLanePx, laneBot, fillPaint)
+
+        // Center dashed tick
+        dashedPaint.strokeWidth = 1.1f * s
+        dashedPaint.color = Color.argb(90, 148, 163, 184)
+        canvas.drawLine(cx, laneTop + 2f * s, cx, laneBot - 2f * s, dashedPaint)
+
+        // Left & right lane edges (amber left when Blendful double-yellow active)
+        strokePaint.strokeWidth = 2.2f * s
+        strokePaint.color = if (hasWidth) (if (bfOn) amber else Color.rgb(226, 232, 240)) else Color.argb(80, 148, 163, 184)
+        canvas.drawLine(cx - halfLanePx, laneTop, cx - halfLanePx, laneBot, strokePaint)
+        strokePaint.color = if (hasWidth) Color.rgb(226, 232, 240) else Color.argb(80, 148, 163, 184)
+        canvas.drawLine(cx + halfLanePx, laneTop, cx + halfLanePx, laneBot, strokePaint)
+
+        // Proportional 1.93 m Ascent body shifted by lanePos (+ right, - left)
+        val carW = ((ASCENT_WIDTH_M / maxSpanM) * innerW).coerceIn(10f * s, innerW * 0.72f)
+        val carH = (laneH * 0.68f).coerceIn(12f * s, 28f * s)
+        val posM = if (comma.laneValid) comma.lanePos else 0f
+        val offsetPx = (posM / (maxSpanM * 0.5f)).coerceIn(-0.92f, 0.92f) * (innerW * 0.5f)
+        val marginM = if (comma.laneValid && hasWidth) (comma.laneW * 0.5f - abs(posM) - ASCENT_WIDTH_M * 0.5f) else 1.0f
+        val carCol = when {
+            !comma.laneValid -> Color.argb(120, 148, 163, 184)
+            marginM <= 0.05f -> red
+            marginM <= 0.25f -> amber
+            else -> violet
+        }
+        val carCx = cx + offsetPx
+        val carCy = laneTop + laneH * 0.5f
+        rectF.set(carCx - carW * 0.5f, carCy - carH * 0.5f, carCx + carW * 0.5f, carCy + carH * 0.5f)
+        fillPaint.color = carCol
+        canvas.drawRoundRect(rectF, 3.5f * s, 3.5f * s, fillPaint)
+
+        // Bottom: lateral position within lane
+        labelPaint.textAlign = Paint.Align.CENTER
+        labelPaint.textSize = 11.5f * s
+        val posTxt = when {
+            !comma.laneValid -> "NO LANE"
+            abs(posM) < 0.05f -> "CTR"
+            posM > 0f -> String.format("R%.2f", posM)
+            else -> String.format("L%.2f", abs(posM))
+        }
+        labelPaint.color = if (!comma.laneValid) textMuted else carCol
+        canvas.drawText(posTxt, cx, y + h - 4f * s, labelPaint)
     }
 
     // -------------------------------------------------------------------------

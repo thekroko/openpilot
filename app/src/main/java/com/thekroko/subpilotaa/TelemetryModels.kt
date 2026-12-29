@@ -31,6 +31,29 @@ enum class ConnectionStatus {
     DEMO
 }
 
+enum class LimiterShade {
+    NONE,
+    ES_GUARD,
+    STRICT_LIMIT,
+    CURVE,
+    NAV_TURN,
+    LEAD,
+    CRUISE,
+    STOCK_ACC
+}
+
+fun resolveLimiterShade(limiter: String, esGuard: Boolean = false, esAeb: Int = 0): LimiterShade {
+    if (esGuard || esAeb > 0 || limiter == "ES Guard") return LimiterShade.ES_GUARD
+    if (limiter.startsWith("Strict") || limiter == "Speed Limit") return LimiterShade.STRICT_LIMIT
+    if (limiter == "SCC-Vision" || limiter == "SCC-Map") return LimiterShade.CURVE
+    if (limiter == "Nav Turn") return LimiterShade.NAV_TURN
+    if (limiter == "Lead Car") return LimiterShade.LEAD
+    if (limiter == "Cruise") return LimiterShade.CRUISE
+    if (limiter == "Stock ACC") return LimiterShade.STOCK_ACC
+    // Explicitly no shading for "E2E Model", "Manual", or unknown
+    return LimiterShade.NONE
+}
+
 data class CarTelemetry(
     val vMph: Float = 0f,
     val aEgo: Float = 0f,
@@ -75,6 +98,9 @@ data class CommaTelemetry(
     val actLat: Float = 0f,
     val bfTrust: Float = 0f,
     val bfAround: Boolean = false,
+    val laneW: Float = 0f,
+    val lanePos: Float = 0f,
+    val laneValid: Boolean = false,
     val steerTrq: Float = 0f,
     val steerSat: Boolean = false,
     val lead: Boolean = false,
@@ -250,6 +276,9 @@ object TelemetryParser {
                     actLat = o.optDouble("act_lat", 0.0).toFloat(),
                     bfTrust = o.optDouble("bf_trust", 0.0).toFloat(),
                     bfAround = o.optBoolean("bf_around", false),
+                    laneW = o.optDouble("lane_w", 0.0).toFloat(),
+                    lanePos = o.optDouble("lane_pos", 0.0).toFloat(),
+                    laneValid = o.optBoolean("lane_valid", false),
                     steerTrq = o.optDouble("steer_trq", 0.0).toFloat(),
                     steerSat = o.optBoolean("steer_sat", false),
                     lead = o.optBoolean("lead", false),
@@ -342,10 +371,15 @@ class DemoTelemetryGenerator {
         val tcSlip = if (opThr > 2800) 115 else 42
         val trRpm = (engRpm - tcSlip).coerceAtLeast(700)
 
+        val cycleT = t % 26.0
+        val strictEvent = cycleT in 8.0..12.0
+        val e2eEvent = cycleT in 2.5..6.5
         val limiter = when {
             guardEvent -> "ES Guard"
             brakeEvent -> "SCC-Vision"
+            strictEvent -> "Strict 35"
             wave2 < -0.5 -> "Lead Car"
+            e2eEvent -> "E2E Model"
             else -> "Cruise"
         }
 
@@ -394,6 +428,9 @@ class DemoTelemetryGenerator {
                 actLat = actLat,
                 bfTrust = (78f + 14f * sin(t * 0.25).toFloat()).coerceIn(0f, 100f),
                 bfAround = false,
+                laneW = (3.30 + 0.35 * sin(t * 0.14)).toFloat(),
+                lanePos = (0.28 * sin(t * 0.35)).toFloat(),
+                laneValid = true,
                 steerTrq = (combLat * 36f).coerceIn(-100f, 100f),
                 steerSat = false,
                 lead = true,
