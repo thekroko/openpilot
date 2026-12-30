@@ -718,7 +718,7 @@ class TestSubpilotIntegration(unittest.TestCase):
     ctrl._live_long_mode_override = 0  # LiveLongMode.ALPHA
 
     class _StubCS:
-      out = car.CarState.new_message(vEgo=20.0)
+      out = car.CarState.new_message(vEgo=20.0).as_reader()
       es_distance_msg = {**base_dist, "Car_Follow": 0}
       es_brake_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Brake_Pressure", "AEB_Status", "Cruise_Brake_Lights", "Cruise_Brake_Fault", "Cruise_Brake_Active", "Cruise_Activated", "Signal3")}
       es_status_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Cruise_Fault", "Cruise_RPM", "Cruise_Activated", "Brake_Lights", "Cruise_Hold", "Signal3")}
@@ -737,13 +737,13 @@ class TestSubpilotIntegration(unittest.TestCase):
       cruise_set_speed_cluster = 45
 
     cs_stub = _StubCS()
-    cc_sp = custom.CarControlSP.new_message()
+    cc_sp = custom.CarControlSP.new_message().as_reader()
 
     def _tick(lead_vis: bool, cruise_on: int = 1):
       cs_stub.es_dashstatus_msg["Cruise_On"] = cruise_on
       cc = car.CarControl.new_message(enabled=bool(cruise_on), longActive=bool(cruise_on))
       cc.hudControl.leadVisible = lead_vis
-      _, sends = ctrl.update(cc, cc_sp, cs_stub, 0)
+      _, sends = ctrl.update(cc.as_reader(), cc_sp, cs_stub, 0)
       return {addr: dat for addr, dat, _ in sends}
 
     # Brief blip (< 0.3 s) must NOT latch dash_lead_visible ON
@@ -764,6 +764,15 @@ class TestSubpilotIntegration(unittest.TestCase):
     self.assertEqual(seen_221[4] & 1, 1)
     self.assertEqual((seen_321[6] >> 4) & 1, 1)
     self.assertEqual(seen_322[4] & 0x1F, 0)
+
+    # With Cruise_On == 0, both 0x221 and 0x321 Car_Follow stay 0 even while _dash_lead_visible is True
+    seen_221_off = seen_321_off = None
+    for _ in range(10):
+      sends = _tick(True, cruise_on=0)
+      if 0x221 in sends: seen_221_off = sends[0x221]
+      if 0x321 in sends: seen_321_off = sends[0x321]
+    self.assertEqual(seen_221_off[4] & 1, 0)
+    self.assertEqual((seen_321_off[6] >> 4) & 1, 0)
 
     # Brief OFF dropout (< 1.0 s) stays latched ON; re-appearance resets hold without re-debouncing
     for _ in range(LEAD_HOLD_FRAMES // 2):
