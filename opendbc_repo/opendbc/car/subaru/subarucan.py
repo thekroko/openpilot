@@ -26,7 +26,8 @@ def create_steering_status(packer):
   return packer.make_can_msg("ES_LKAS_State", 0, {})
 
 
-def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long_enabled = False, brake_cmd = False, cruise_throttle = 0):
+def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long_enabled = False, brake_cmd = False, cruise_throttle = 0,
+                       lead_visible = None):
   values = {s: es_distance_msg[s] for s in [
     "CHECKSUM",
     "Signal1",
@@ -63,6 +64,8 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
     values["Cruise_EPB"] = 0
 
     values["Cruise_Brake_Active"] = brake_cmd
+    if lead_visible is not None:
+      values["Car_Follow"] = int(bool(lead_visible))
 
   if pcm_cancel_cmd:
     values["Cruise_Cancel"] = 1
@@ -109,6 +112,10 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
 
   # Under openpilot longitudinal, EyeSight raises a spurious "ACC disengaged" beep whenever cruise drops
   if values["LKAS_Alert"] == 26 and long_enabled:
+    values["LKAS_Alert"] = 0
+
+  # Under openpilot longitudinal, suppress EyeSight's own stereo lead acquired/lost chime (e.g. snow spray dropouts)
+  if values["LKAS_Alert"] == 25 and long_enabled:
     values["LKAS_Alert"] = 0
 
   # Under openpilot standstill hold, EyeSight's own ACC state machine beeps after ~2 s asking for the brake pedal
@@ -200,7 +207,7 @@ def create_es_dashstatus(packer, frame, dashstatus_msg, enabled, long_enabled, l
     # Green while openpilot owns gas/brake; white whenever Cruise Main is on in standby or gas override
     values["Cruise_Activated_Dash"] = int(long_active)
     values["Cruise_Disengaged_Dash"] = int(bool(values["Cruise_On"]) and not long_active)
-    values["Car_Follow"] = int(lead_visible)
+    values["Car_Follow"] = int(bool(lead_visible) and bool(values["Cruise_On"]))
 
     values["PCB_Off"] = int(pcb_off or temporary_stop)
     if not (temporary_stop or values["Cruise_Fault"]):

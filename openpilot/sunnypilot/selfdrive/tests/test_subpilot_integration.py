@@ -664,6 +664,119 @@ class TestSubpilotIntegration(unittest.TestCase):
     self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, False, 0.0, curve_active=True), 0.0, places=3)
     self.assertAlmostEqual(apply_highway_e2e_cruise_floor(20.0, 25.0, 1.2, 0.0, 0.0, False, 0.0, curve_lat_accel=2.0), 0.0, places=3)
 
+  def test_subaru_lead_indicator_debounce_and_eyesight_chime_filter(self):
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus
+    from opendbc.car.subaru import subarucan
+    from opendbc.car.subaru.carcontroller import CarController, LEAD_HOLD_FRAMES, LEAD_ON_DEBOUNCE_FRAMES
+    from opendbc.car.subaru.values import DBC
+
+    packer = CANPacker(DBC[CAR.SUBARU_ASCENT][Bus.pt])
+
+    # 1. create_es_dashstatus: Car_Follow must stay 0 when Cruise_On == 0, and mirror lead_visible when Cruise_On == 1
+    base_dash = {k: 0 for k in (
+      "CHECKSUM", "PCB_Off", "LDW_Off", "Signal1", "Cruise_State_Msg", "LKAS_State_Msg", "Signal2",
+      "Cruise_Soft_Disable", "Cruise_Status_Msg", "Signal3", "Cruise_Distance", "Signal4",
+      "Conventional_Cruise", "Signal5", "Cruise_Disengaged_Dash", "Cruise_Activated_Dash", "Signal6",
+      "Cruise_Set_Speed", "Cruise_Fault", "Cruise_On", "Display_Own_Car", "Brake_Lights", "Car_Follow",
+      "Signal7", "Far_Distance", "Cruise_State",
+    )}
+    _, dat_off, _ = subarucan.create_es_dashstatus(packer, 0, {**base_dash, "Cruise_On": 0}, False, True, False, True)
+    self.assertEqual((dat_off[6] >> 4) & 1, 0)
+    _, dat_on, _ = subarucan.create_es_dashstatus(packer, 0, {**base_dash, "Cruise_On": 1}, True, True, True, True)
+    self.assertEqual((dat_on[6] >> 4) & 1, 1)
+
+    # 2. create_es_distance: overrides Car_Follow under Alpha Long, preserves Bus 2 verbatim under Stock ACC
+    base_dist = {k: 0 for k in (
+      "CHECKSUM", "Signal1", "Cruise_Fault", "Cruise_Throttle", "Signal2", "Car_Follow", "Low_Speed_Follow",
+      "Cruise_Soft_Disable", "Signal7", "Cruise_Brake_Active", "Distance_Swap", "Cruise_EPB", "Signal4",
+      "Close_Distance", "Signal5", "Cruise_Cancel", "Cruise_Set", "Cruise_Resume", "Signal6",
+    )}
+    _, dist_alpha_1, _ = subarucan.create_es_distance(packer, 0, {**base_dist, "Car_Follow": 0}, 0, False, True, False, 1818, lead_visible=True)
+    self.assertEqual(dist_alpha_1[4] & 1, 1)
+    _, dist_alpha_0, _ = subarucan.create_es_distance(packer, 0, {**base_dist, "Car_Follow": 1}, 0, False, True, False, 1818, lead_visible=False)
+    self.assertEqual(dist_alpha_0[4] & 1, 0)
+    _, dist_stock, _ = subarucan.create_es_distance(packer, 0, {**base_dist, "Car_Follow": 1}, 0, False, False)
+    self.assertEqual(dist_stock[4] & 1, 1)
+
+    # 3. create_es_lkas_state: filters LKAS_Alert==25 (lead chime) under Alpha Long, preserves under Stock ACC & preserves FCW (2)
+    base_lkas = {k: 0 for k in (
+      "CHECKSUM", "LKAS_Alert_Msg", "Signal1", "LKAS_ACTIVE", "LKAS_Dash_State", "Signal2",
+      "Backward_Speed_Limit_Menu", "LKAS_Left_Line_Enable", "LKAS_Left_Line_Light_Blink",
+      "LKAS_Right_Line_Enable", "LKAS_Right_Line_Light_Blink", "LKAS_Left_Line_Visible",
+      "LKAS_Right_Line_Visible", "LKAS_Alert", "Signal3",
+    )}
+    _, lkas_alpha_25, _ = subarucan.create_es_lkas_state(packer, 0, {**base_lkas, "LKAS_Alert": 25}, True, 0, True, True, False, False, long_enabled=True)
+    self.assertEqual(lkas_alpha_25[4] & 0x1F, 0)
+    _, lkas_stock_25, _ = subarucan.create_es_lkas_state(packer, 0, {**base_lkas, "LKAS_Alert": 25}, True, 0, True, True, False, False, long_enabled=False)
+    self.assertEqual(lkas_stock_25[4] & 0x1F, 25)
+    _, lkas_alpha_fcw, _ = subarucan.create_es_lkas_state(packer, 0, {**base_lkas, "LKAS_Alert": 2}, True, 0, True, True, False, False, long_enabled=True)
+    self.assertEqual(lkas_alpha_fcw[4] & 0x1F, 2)
+
+    # 4. CarController: 0.3 s ON-debounce rejects brief blips, 1.0 s OFF-hold bridges short dropouts
+    ctrl = CarController(DBC[CAR.SUBARU_ASCENT], self.cp, self.cp_sp)
+    ctrl._live_long_mode_override = 0  # LiveLongMode.ALPHA
+
+    class _StubCS:
+      out = car.CarState.new_message(vEgo=20.0)
+      es_distance_msg = {**base_dist, "Car_Follow": 0}
+      es_brake_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Brake_Pressure", "AEB_Status", "Cruise_Brake_Lights", "Cruise_Brake_Fault", "Cruise_Brake_Active", "Cruise_Activated", "Signal3")}
+      es_status_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Cruise_Fault", "Cruise_RPM", "Cruise_Activated", "Brake_Lights", "Cruise_Hold", "Signal3")}
+      es_dashstatus_msg = {**base_dash, "Cruise_On": 1}
+      es_lkas_state_msg = {**base_lkas, "LKAS_Alert": 25}
+      brake_status_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "ES_Brake", "Signal2", "Brake", "Signal3")}
+      brake_pressure_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Steering_Angle", "Signal2", "Brake_1", "Brake_2")}
+      throttle_msg = {k: 0 for k in ("CHECKSUM", "Signal1", "Engine_RPM", "Neutral", "Throttle_Pedal", "Throttle_Cruise", "Throttle_Combo", "Signal3", "Off_Accel")}
+      es_distance_seen = True
+      es_brake_seen = True
+      es_status_seen = True
+      brake_status_seen = False
+      brake_pressure_seen = False
+      throttle_seen = False
+      g_sensor_seen = False
+      cruise_set_speed_cluster = 45
+
+    cs_stub = _StubCS()
+    cc_sp = custom.CarControlSP.new_message()
+
+    def _tick(lead_vis: bool, cruise_on: int = 1):
+      cs_stub.es_dashstatus_msg["Cruise_On"] = cruise_on
+      cc = car.CarControl.new_message(enabled=bool(cruise_on), longActive=bool(cruise_on))
+      cc.hudControl.leadVisible = lead_vis
+      _, sends = ctrl.update(cc, cc_sp, cs_stub, 0)
+      return {addr: dat for addr, dat, _ in sends}
+
+    # Brief blip (< 0.3 s) must NOT latch dash_lead_visible ON
+    for _ in range(LEAD_ON_DEBOUNCE_FRAMES - 1):
+      _tick(True)
+    self.assertFalse(ctrl._dash_lead_visible)
+    _tick(False)
+    self.assertFalse(ctrl._dash_lead_visible)
+
+    # Sustained ON (>= 0.3 s) latches dash_lead_visible ON, and sends Car_Follow=1 on both 0x221 and 0x321
+    seen_221 = seen_321 = seen_322 = None
+    for _ in range(LEAD_ON_DEBOUNCE_FRAMES + 10):
+      sends = _tick(True, cruise_on=1)
+      if 0x221 in sends: seen_221 = sends[0x221]
+      if 0x321 in sends: seen_321 = sends[0x321]
+      if 0x322 in sends: seen_322 = sends[0x322]
+    self.assertTrue(ctrl._dash_lead_visible)
+    self.assertEqual(seen_221[4] & 1, 1)
+    self.assertEqual((seen_321[6] >> 4) & 1, 1)
+    self.assertEqual(seen_322[4] & 0x1F, 0)
+
+    # Brief OFF dropout (< 1.0 s) stays latched ON; re-appearance resets hold without re-debouncing
+    for _ in range(LEAD_HOLD_FRAMES // 2):
+      _tick(False)
+    self.assertTrue(ctrl._dash_lead_visible)
+    _tick(True)
+    self.assertEqual(ctrl._lead_hold, LEAD_HOLD_FRAMES)
+
+    # Sustained OFF (== 1.0 s) turns dash_lead_visible OFF
+    for _ in range(LEAD_HOLD_FRAMES):
+      _tick(False)
+    self.assertFalse(ctrl._dash_lead_visible)
+
 
 if __name__ == "__main__":
   unittest.main()

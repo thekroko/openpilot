@@ -26,7 +26,8 @@ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
 # Gravity/pitch feedforward (same filter & clamp as Toyota/mpurnell1)
 GRADE_FF_MAX = 1.5  # m/s^2
 G_SENSOR_LONG_OFFSET = 0.13  # m/s^2 zero offset measured against GPS elevation grade on 2020 Ascent (0x13B reads -0.125 low)
-LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only hold to prevent cluster lead icon flicker
+LEAD_ON_DEBOUNCE_FRAMES = int(0.3 / DT_CTRL)  # 0.3 s ON-debounce to reject far-range single-frame blips
+LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only OFF-hold to prevent cluster lead icon flicker
 
 # Alpha Longitudinal EyeSight ACC stereo lead-braking guard thresholds (2020 Ascent Brake_Pressure units)
 EYESIGHT_GUARD_ENTRY_BRAKE = 450  # ~-2.1 m/s^2 drastic stereo lead braking (avoids mild follow-distance windup)
@@ -52,7 +53,9 @@ class CarController(CarControllerBase, SnGCarController):
     self.throttle_last = CarControllerParams.THROTTLE_INACTIVE
     self._ascent_braking_active = False
     self._gas_tap_frames = 0
+    self._lead_on_frames = 0
     self._lead_hold = 0
+    self._dash_lead_visible = False
     self._es_brake_guard_latched = False
     self._es_brake_guard_bp = 0
     self._recent_lead_brake_a = 0.0
@@ -114,10 +117,17 @@ class CarController(CarControllerBase, SnGCarController):
     accel_grade = float(np.clip(self.grade.x, -GRADE_FF_MAX, GRADE_FF_MAX))
 
     if hud_control.leadVisible:
-      self._lead_hold = LEAD_HOLD_FRAMES
-    elif self._lead_hold > 0:
-      self._lead_hold -= 1
-    dash_lead_visible = hud_control.leadVisible or (self.CP.openpilotLongitudinalControl and self._lead_hold > 0)
+      self._lead_on_frames = min(self._lead_on_frames + 1, LEAD_ON_DEBOUNCE_FRAMES)
+      if self._dash_lead_visible or self._lead_on_frames >= LEAD_ON_DEBOUNCE_FRAMES:
+        self._dash_lead_visible = True
+        self._lead_hold = LEAD_HOLD_FRAMES
+    else:
+      self._lead_on_frames = 0
+      if self._lead_hold > 0:
+        self._lead_hold -= 1
+      if self._lead_hold == 0:
+        self._dash_lead_visible = False
+    dash_lead_visible = self._dash_lead_visible if self.CP.openpilotLongitudinalControl else bool(hud_control.leadVisible)
 
     # *** steering ***
     if (self.frame % self.p.STEER_STEP) == 0:
@@ -333,9 +343,11 @@ class CarController(CarControllerBase, SnGCarController):
             self.brake_last = cruise_brake if CC.longActive else 0
             self.throttle_last = cruise_throttle if CC.longActive else CarControllerParams.THROTTLE_INACTIVE
 
+            dash_cruise_on = bool(CS.es_dashstatus_msg.get("Cruise_On", 0))
             can_sends.append(subarucan.create_es_distance(self.packer, self.frame // 5, CS.es_distance_msg, 0, pcm_cancel_cmd,
                                                           True,
-                                                          (cruise_brake > 0) or (stock_aeb_active and CC.longActive), cruise_throttle))
+                                                          (cruise_brake > 0) or (stock_aeb_active and CC.longActive), cruise_throttle,
+                                                          lead_visible=dash_lead_visible and dash_cruise_on))
         else:
           # Live-switched to Stock EyeSight ACC: verbatim Bus 0 <-> Bus 2 passthrough
           self._gas_tap_frames = 0
