@@ -392,7 +392,10 @@ class CarController(CarControllerBase, SnGCarController):
                                                         CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off,
                                                         brake_pressed=brake_pressed, standstill=CS.out.standstill))
 
-        audible_alert = hud_control.audibleAlert != structs.CarControl.HUDControl.AudibleAlert.none
+        audible_alert = (
+          getattr(hud_control, "audibleAlert", structs.CarControl.HUDControl.AudibleAlert.none)
+          != structs.CarControl.HUDControl.AudibleAlert.none
+        )
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart,
