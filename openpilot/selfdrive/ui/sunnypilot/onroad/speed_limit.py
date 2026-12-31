@@ -14,6 +14,15 @@ from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.onroad.hud_renderer import UI_CONFIG
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode as SpeedLimitMode
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.sign_detector import read_camera_speed_limit
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import camera_speed_limit_overrides_map
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import read_strict_zone_state
+from openpilot.sunnypilot.system.user_defaults import (
+  CAMERA_SPEED_LIMIT_DETECTOR_KEY,
+  SHOW_SPEED_LIMIT_SIGN_KEY,
+  STRICT_SPEED_ZONES_KEY,
+  get_subpilot_pref,
+)
 from openpilot.common.hardware import HARDWARE
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -36,6 +45,7 @@ class Colors:
   WHITE = rl.WHITE
   BLACK = rl.BLACK
   RED = rl.Color(235, 32, 32, 255)
+  YELLOW = rl.Color(255, 208, 0, 255)
   GREY = rl.Color(145, 155, 149, 255)
   DARK_GREY = rl.Color(77, 77, 77, 255)
   SUB_BG = rl.Color(0, 0, 0, 180)
@@ -103,6 +113,8 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
     self.speed_limit_final_last = 0.0
     self.speed_limit_source = SpeedLimitSource.none
     self.speed_limit_assist_state = AssistState.disabled
+    self.speed_limit_from_camera = False
+    self.speed_limit_strict_zone = False
 
     self.speed_limit_ahead = 0.0
     self.speed_limit_ahead_dist = 0.0
@@ -176,6 +188,26 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
     v_ego = car_state.vEgoCluster if self.v_ego_cluster_seen else car_state.vEgo
     self.speed = max(0.0, v_ego * self.speed_conv)
 
+    # Check camera-detected speed sign override & strict speed zone enforcement state
+    cam_enabled = bool(get_subpilot_pref(CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, params=ui_state.params))
+    cam_limit = read_camera_speed_limit() if cam_enabled else None
+    map_limit_ms = (self.speed_limit / self.speed_conv) if (self.speed_limit_valid and self.speed_limit > 0) else 0.0
+    self.speed_limit_from_camera = bool(
+      self.speed_limit_source == SpeedLimitSource.car
+      or (cam_limit is not None and camera_speed_limit_overrides_map(cam_limit, map_limit_ms))
+    )
+    if cam_limit is not None and camera_speed_limit_overrides_map(cam_limit, map_limit_ms) and not self.speed_limit_valid:
+      cam_val = float(cam_limit["speed_limit_ms"]) * self.speed_conv
+      self.speed_limit = cam_val
+      self.speed_limit_last = cam_val
+      self.speed_limit_final_last = cam_val
+      self.speed_limit_valid = True
+      self.speed_limit_last_valid = True
+
+    strict_enabled = bool(get_subpilot_pref(STRICT_SPEED_ZONES_KEY, True, params=ui_state.params))
+    strict_zone = read_strict_zone_state() if strict_enabled else None
+    self.speed_limit_strict_zone = bool(strict_zone and strict_zone.get("active") and not strict_zone.get("snoozed"))
+
   @staticmethod
   def _draw_text_centered(font, text, size, pos_center, color):
     sz = measure_text_cached(font, text, size)
@@ -190,7 +222,8 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
 
     alpha = self._pre_active_fade.alpha
 
-    if ui_state.speed_limit_mode != SpeedLimitMode.off:
+    show_sign = bool(get_subpilot_pref(SHOW_SPEED_LIMIT_SIGN_KEY, True, params=ui_state.params))
+    if show_sign:
       self._draw_sign_main(sign_rect, alpha)
       if self.speed_limit_assist_state == AssistState.preActive:
         self._draw_pre_active_arrow(sign_rect)
@@ -240,7 +273,8 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
     text_color = rl.fade(color, alpha)
 
     rl.draw_circle_v(center, radius, white)
-    rl.draw_ring(center, radius * 0.75, radius, 0, 360, 36, red)
+    ring_color = rl.fade(Colors.YELLOW, alpha) if (self.speed_limit_from_camera and not self.speed_limit_strict_zone) else red
+    rl.draw_ring(center, radius * 0.75, radius, 0, 360, 36, ring_color)
 
     font_size = 70 if len(val) >= 3 else 85
     self._draw_text_centered(self.font_bold, val, font_size, center, text_color)
@@ -268,7 +302,15 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
     inner_radius = outer_radius - 10.0
     inner_roundness = inner_radius / (inner.width / 2.0)
 
-    rl.draw_rectangle_rounded_lines_ex(inner, inner_roundness, 10, 4, black)
+    border_color = black
+    border_w = 4
+    if self.speed_limit_strict_zone:
+      border_color = rl.fade(Colors.RED, alpha)
+      border_w = 8
+    elif self.speed_limit_from_camera:
+      border_color = rl.fade(Colors.YELLOW, alpha)
+      border_w = 8
+    rl.draw_rectangle_rounded_lines_ex(inner, inner_roundness, 10, border_w, border_color)
 
     self._draw_text_centered(self.font_demi, "SPEED", 40, rl.Vector2(rect.x + rect.width / 2, rect.y + 40), black)
     self._draw_text_centered(self.font_demi, "LIMIT", 40, rl.Vector2(rect.x + rect.width / 2, rect.y + 80), black)

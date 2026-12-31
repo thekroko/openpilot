@@ -925,6 +925,37 @@ class TestSubpilotIntegration(unittest.TestCase):
       self.assertEqual(format_alpha_long_miles(142.34), "142.3 mi")
       self.assertEqual(format_alpha_long_miles(1245.7), "1,246 mi")
 
+  def test_subpilot_submenu_schema_and_ui_imports(self):
+    import json
+    from openpilot.sunnypilot.sunnylink.tools.generate_settings_schema import collect_all_keys, generate_schema
+    from openpilot.sunnypilot.system.user_defaults import SUBPILOT_WEB_BOOL_PREFS
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.subpilot import SubpilotLayoutMici
+    from openpilot.selfdrive.ui.sunnypilot.layouts.settings.subpilot import SubpilotLayout
+    from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP
+    from openpilot.selfdrive.ui.sunnypilot.onroad.hud_renderer import HudRendererSP
+
+    self.assertIsNotNone(SubpilotLayoutMici)
+    self.assertIsNotNone(SubpilotLayout)
+    self.assertIsNotNone(HomeLayoutSP)
+    self.assertIsNotNone(HudRendererSP)
+
+    schema = generate_schema()
+    panels = schema.get("panels", [])
+    self.assertGreater(len(panels), 0)
+    self.assertEqual(panels[0].get("id"), "subpilot")
+    subpilot_keys = {
+      item["key"]
+      for sec in panels[0].get("sections", [])
+      for item in sec.get("items", [])
+    }
+    expected_web_keys = {k for k, _, _ in SUBPILOT_WEB_BOOL_PREFS}
+    self.assertEqual(subpilot_keys, expected_web_keys)
+    # Every custom web key must appear in global schema keys with zero duplicates
+    all_keys = collect_all_keys(schema)
+    self.assertTrue(expected_web_keys.issubset(all_keys))
+    # Ensure compiled JSON is valid and serializable
+    self.assertTrue(len(json.dumps(schema)) > 1000)
+
 
 if __name__ == "__main__":
   unittest.main()

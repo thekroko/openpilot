@@ -1,4 +1,4 @@
-name: Build Panda H7 & Run Subaru Safety Tests
+name: Build Panda H7 & F4 Firmware & Run Subaru Safety Tests
 
 # Triggered on Subaru safety/longitudinal or Panda board changes (and rebases onto new staging snapshots)
 on:
@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       commit_binary:
-        description: "Commit rebuilt panda_h7.bin.signed back to branch"
+        description: "Commit rebuilt panda_h7.bin.signed & panda.bin.signed back to branch"
         type: boolean
         default: true
 
@@ -51,7 +51,7 @@ jobs:
         run: |
           pytest -v --tb=short opendbc_repo/opendbc/car/subaru/tests/test_longitudinal.py
 
-      - name: Build & sign panda_h7.bin.signed
+      - name: Build & sign panda_h7.bin.signed (Comma 4/3X) and panda.bin.signed (Comma 3)
         run: |
           python3 - <<'PY'
           import base64, hashlib, os, pathlib, shutil, struct, subprocess, sys, zlib
@@ -90,9 +90,7 @@ jobs:
           git_ver = f"DEV-{git_rev}-DEBUG"
           print(f"GITVERSION={git_ver} HEALTH=0x{hh:08X} CAN=0x{ch:08X}")
 
-          flags = [
-            "-mcpu=cortex-m7", "-mhard-float", "-DSTM32H7", "-DSTM32H725xx",
-            "-mfpu=fpv5-d16",
+          common_flags = [
             "-DALLOW_DEBUG",
             f'-DGITVERSION="{git_ver}"',
             f"-DHEALTH_PACKET_VERSION=0x{hh:08X}U",
@@ -100,32 +98,38 @@ jobs:
             "-Wall", "-Wextra", "-Wstrict-prototypes", "-Werror",
             "-mlittle-endian", "-mthumb", "-nostdlib", "-fno-builtin",
             "-std=gnu11", "-fmax-errors=1",
-            f"-T{panda / 'board/stm32h7/stm32h7x5_flash.ld'}",
             "-fsingle-precision-constant", "-fdata-sections", "-Os", "-g",
-            f"-I{panda}", f"-I{panda / 'board/stm32h7/inc'}", f"-I{opendbc_inc}",
+            f"-I{panda}", f"-I{opendbc_inc}",
           ]
 
-          startup_o = build_dir / "startup.o"
-          selftest_o = build_dir / "self_test.o"
-          main_elf = build_dir / "main.elf"
-          main_bin = build_dir / "main.bin"
-          signed_bin = build_dir / "panda_h7.bin.signed"
-
-          subprocess.check_call([gcc, *flags, "-c", str(panda / "board/stm32h7/startup_stm32h7x5xx.s"), "-o", str(startup_o)])
-          subprocess.check_call([gcc, *flags, "-c", str(panda / "board/stm32h7/self_test.s"), "-o", str(selftest_o)])
-          subprocess.check_call([
-            gcc, "-Wl,--section-start,.isr_vector=0x8020000", *flags,
-            str(startup_o), str(selftest_o), str(panda / "board/main.c"),
-            "-o", str(main_elf),
-          ])
-          subprocess.check_call([objcopy, "-O", "binary", str(main_elf), str(main_bin)])
-
-          env = os.environ.copy()
-          env["SETLEN"] = "1"
-          subprocess.check_call([
-            sys.executable, str(panda / "board/crypto/sign.py"),
-            str(main_bin), str(signed_bin), str(panda / "board/crypto/certs/debug"),
-          ], env=env)
+          targets = [
+            {
+              "name": "panda_h7",
+              "out": "panda_h7.bin.signed",
+              "isr_vector": "0x8020000",
+              "startup": panda / "board/stm32h7/startup_stm32h7x5xx.s",
+              "selftest": panda / "board/stm32h7/self_test.s",
+              "flags": [
+                "-mcpu=cortex-m7", "-mhard-float", "-DSTM32H7", "-DSTM32H725xx",
+                "-mfpu=fpv5-d16",
+                f"-T{panda / 'board/stm32h7/stm32h7x5_flash.ld'}",
+                f"-I{panda / 'board/stm32h7/inc'}",
+              ],
+            },
+            {
+              "name": "panda_f4",
+              "out": "panda.bin.signed",
+              "isr_vector": "0x8004000",
+              "startup": panda / "board/stm32f4/startup_stm32f413xx.s",
+              "selftest": panda / "board/stm32h7/self_test.s",
+              "flags": [
+                "-mcpu=cortex-m4", "-mhard-float", "-DSTM32F4", "-DSTM32F413xx",
+                "-mfpu=fpv4-sp-d16", "-Wa,--defsym,STM32F4=1",
+                f"-T{panda / 'board/stm32f4/stm32f4_flash.ld'}",
+                f"-I{panda / 'board/stm32f4/inc'}",
+              ],
+            },
+          ]
 
           # Verify signed binary structure & RSA signature against debug.pub + compare with stock binary
           def verify_signed(path: pathlib.Path, label: str):
@@ -155,31 +159,58 @@ jobs:
             assert recovered == expected, f"{label}: RSA debug.pub signature verification FAILED"
             print(f"[OK] {label}: {len(dat)} bytes, len={length}, CRC32=0x{crc_calc:08X}, VERS={vers_num}, debug.pub RSA verified!")
 
-          verify_signed(panda / "board/obj/panda_h7.bin.signed", "stock panda_h7.bin.signed")
-          verify_signed(signed_bin, "built panda_h7.bin.signed")
+          env = os.environ.copy()
+          env["SETLEN"] = "1"
+          for tgt in targets:
+            tdir = build_dir / tgt["name"]
+            tdir.mkdir(exist_ok=True)
+            flags = [*tgt["flags"], *common_flags]
+            startup_o = tdir / "startup.o"
+            selftest_o = tdir / "self_test.o"
+            main_elf = tdir / "main.elf"
+            main_bin = tdir / "main.bin"
+            signed_bin = build_dir / tgt["out"]
+
+            subprocess.check_call([gcc, *flags, "-c", str(tgt["startup"]), "-o", str(startup_o)])
+            subprocess.check_call([gcc, *flags, "-c", str(tgt["selftest"]), "-o", str(selftest_o)])
+            subprocess.check_call([
+              gcc, f"-Wl,--section-start,.isr_vector={tgt['isr_vector']}", *flags,
+              str(startup_o), str(selftest_o), str(panda / "board/main.c"),
+              "-o", str(main_elf),
+            ])
+            subprocess.check_call([objcopy, "-O", "binary", str(main_elf), str(main_bin)])
+            subprocess.check_call([
+              sys.executable, str(panda / "board/crypto/sign.py"),
+              str(main_bin), str(signed_bin), str(panda / "board/crypto/certs/debug"),
+            ], env=env)
+
+            verify_signed(panda / "board/obj" / tgt["out"], f"stock {tgt['out']}")
+            verify_signed(signed_bin, f"built {tgt['out']}")
 
           (build_dir / "version").write_text(git_ver)
           PY
 
-      - name: Upload built panda_h7.bin.signed artifact
+      - name: Upload built Panda firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: panda_h7_firmware
+          name: panda_firmware
           path: |
             _panda_build/panda_h7.bin.signed
+            _panda_build/panda.bin.signed
             _panda_build/version
 
-      - name: Commit rebuilt panda_h7.bin.signed
+      - name: Commit rebuilt Panda firmware binaries
         if: ${{ github.ref == 'refs/heads/subpilot' && (github.event_name == 'push' || inputs.commit_binary) }}
         run: |
           cp _panda_build/panda_h7.bin.signed panda/board/obj/panda_h7.bin.signed
+          cp _panda_build/panda.bin.signed panda/board/obj/panda.bin.signed
           cp _panda_build/version panda/board/obj/version
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f panda/board/obj/panda_h7.bin.signed panda/board/obj/version
+          git add -f panda/board/obj/panda_h7.bin.signed panda/board/obj/panda.bin.signed panda/board/obj/version
           if ! git diff --cached --quiet; then
-            git commit -m "panda: rebuild panda_h7.bin.signed via CI [skip ci]"
+            git commit -m "panda: rebuild panda_h7 & panda_f4 firmware via CI [skip ci]"
             git push origin HEAD:subpilot
           else
-            echo "No changes to panda_h7.bin.signed"
+            echo "No changes to Panda firmware binaries"
           fi

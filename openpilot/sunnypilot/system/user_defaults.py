@@ -35,6 +35,21 @@ SUBPILOT_PREFS_DEFAULTS: dict[str, Any] = {
   SUBARU_LIVE_LONG_MODE_KEY: "alpha",
 }
 
+# (key, default, offroad_only) exposed to sunnylink web panel via sunnylinkd
+SUBPILOT_WEB_BOOL_PREFS: tuple[tuple[str, bool, bool], ...] = (
+  (SUBARU_EYESIGHT_BRAKE_GUARD_KEY, False, True),
+  (SUBARU_LIVE_LONG_SWITCH_KEY, False, True),
+  (SHOW_SPEED_LIMIT_SIGN_KEY, True, False),
+  (CAMERA_SPEED_LIMIT_DETECTOR_KEY, False, False),
+  (STRICT_SPEED_ZONES_KEY, True, False),
+  (ANDROID_AUTO_TELEMETRY_KEY, False, False),
+  (ONROAD_TELEMETRY_HOTSPOT_KEY, True, False),
+  (PHONE_NAV_ASSIST_KEY, True, False),
+)
+SUBPILOT_WEB_BOOL_PREFS_MAP: dict[str, tuple[bool, bool]] = {
+  k: (default, offroad_only) for k, default, offroad_only in SUBPILOT_WEB_BOOL_PREFS
+}
+
 _PREFS_CACHE: dict[str, Any] = {}
 _PREFS_MTIME: float | None = None
 _PREFS_LAST_CHECK: float = 0.0

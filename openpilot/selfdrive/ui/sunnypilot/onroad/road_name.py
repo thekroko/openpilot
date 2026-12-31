@@ -12,11 +12,15 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 
+BLENDFUL_BLUE = rl.Color(56, 152, 255, 235)
+
+
 class RoadNameRenderer(Widget):
   def __init__(self):
     super().__init__()
     self.road_name = ""
     self.is_metric = False
+    self.blendful_active = False
     self.font_demi = gui_app.font(FontWeight.SEMI_BOLD)
 
   def update(self):
@@ -29,6 +33,10 @@ class RoadNameRenderer(Widget):
     if sm.updated["liveMapDataSP"]:
       lmd = sm["liveMapDataSP"]
       self.road_name = lmd.roadName
+
+    lat_active = ui_state.received_since_started("carControl") and bool(sm["carControl"].latActive)
+    blendful_trust = float(getattr(sm["modelDataV2SP"], "blendfulTrust", 0.0)) if ui_state.received_since_started("modelDataV2SP") else 0.0
+    self.blendful_active = bool(lat_active and blendful_trust > 0.01)
 
   def _render(self, rect: rl.Rectangle):
     if not self.road_name or not ui_state.road_name_toggle:
@@ -43,6 +51,8 @@ class RoadNameRenderer(Widget):
     road_rect = rl.Rectangle(rect.x + rect.width / 2 - rect_width / 2, rect.y - 4, rect_width, 60)
 
     rl.draw_rectangle_rounded(road_rect, 0.2, 10, rl.Color(0, 0, 0, 120))
+    if self.blendful_active:
+      rl.draw_rectangle_rounded_lines_ex(road_rect, 0.2, 10, 4.0, BLENDFUL_BLUE)
 
     max_text_width = road_rect.width - 20
     if text_size.x > max_text_width:

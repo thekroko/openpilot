@@ -1,0 +1,80 @@
+# Page: subpilot
+# Edit this file. Run compile_settings_ui.py to emit settings_ui.json.
+id: subpilot
+label: subpilot
+icon: toggles
+order: 0
+remote_configurable: true
+description: Custom subpilot longitudinal, speed-limit, and Android Auto companion settings
+sections:
+- id: subaru_longitudinal
+  title: Subaru Longitudinal & Safety
+  description: Custom Subaru Alpha Longitudinal options (offroad only)
+  visibility:
+  - type: capability
+    field: brand
+    equals: subaru
+  - type: capability
+    field: alpha_long_available
+    equals: true
+  items:
+  - key: SubaruEyeSightBrakeGuard
+    widget: toggle
+    needs_onroad_cycle: true
+    title: EyeSight Lead-Brake Guard (Alpha Long)
+    description: While using Alpha Longitudinal, honor drastic Subaru EyeSight ACC braking when EyeSight's stereo cameras
+      track a lead car ahead (~2.1 m/s² or harder, ramped), while still letting openpilot brake harder for stop signs and
+      keeping factory EyeSight AEB active at all times.
+    enablement:
+    - $ref: '#/macros/offroad'
+    - type: capability
+      field: has_longitudinal_control
+      equals: true
+  - key: SubaruLiveLongSwitch
+    widget: toggle
+    needs_onroad_cycle: true
+    title: On-Road Live Long Switch
+    description: Show an on-road HUD pill to switch live between Stock EyeSight ACC (green) and Alpha Longitudinal (orange)
+      mid-drive once ACC is disengaged.
+    enablement:
+    - $ref: '#/macros/offroad'
+    - type: capability
+      field: has_longitudinal_control
+      equals: true
+- id: speed_limits
+  title: Speed Limits & Enforcement
+  description: Speed limit display, camera sign recognition, and strict speed zones
+  items:
+  - key: ShowSpeedLimitSign
+    widget: toggle
+    title: Display Speed Limit Sign
+    description: Show the map speed limit sign on the driving screen, independent of Speed Limit Assist Mode.
+  - key: CameraSpeedLimitDetector
+    widget: toggle
+    title: Camera Speed Limit Signs
+    description: Detect US speed limit signs from the narrow forward camera when missing or stale in map data (yellow sign
+      border) and log missing map limits for OSM.
+  - key: StrictSpeedZones
+    widget: toggle
+    title: Strict Speed Enforcement Zones
+    description: Temporarily cap Alpha Longitudinal cruise speed inside locally configured strict-enforcement geofence zones
+      (/data/strict_speed_zones.json) when matching speed limits are active, with a red sign border.
+- id: companion_and_nav
+  title: Android Auto & Navigation
+  description: subpilot AA companion telemetry, Wi-Fi hotspot, and phone navigation assist
+  items:
+  - key: AndroidAutoTelemetry
+    widget: toggle
+    title: Android Auto Telemetry
+    description: Stream live 10 Hz CAN and openpilot telemetry over local Wi-Fi (:8765 / UDP :8766) for the subpilot AA
+      companion app.
+  - key: OnroadTelemetryHotspot
+    widget: toggle
+    title: Auto Onroad Wi-Fi Hotspot
+    description: Automatically start the Comma Wi-Fi Hotspot (192.168.43.1, no internet) while driving so your phone
+      auto-connects for subpilot AA, and switch back to home Wi-Fi when parked.
+  - key: PhoneNavAssist
+    widget: toggle
+    title: Phone Navigation Assist
+    description: Use live Google Maps turn notifications from subpilot AA for gentle pre-turn slowdown in Alpha Long and
+      keepLeft/keepRight highway fork bias (>= 25 mph).
