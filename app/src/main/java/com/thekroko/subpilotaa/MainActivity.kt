@@ -445,15 +445,6 @@ class DashboardPreviewView(context: Context) : View(context) {
                             return true
                         }
                     }
-                    if (activeTab == DashboardTab.ZONES && renderer.hitTestZonesSnooze(event.x, event.y)) {
-                        val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
-                        if (TelemetryClient.snoozeStrictZone(zName)) {
-                            Toast.makeText(context, "Snoozed $zName for this pass", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Not connected to Comma 4", Toast.LENGTH_SHORT).show()
-                        }
-                        return true
-                    }
                 }
             }
         }

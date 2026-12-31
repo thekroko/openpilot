@@ -213,15 +213,6 @@ object TelemetryClient {
         return ok
     }
 
-    fun snoozeStrictZone(zoneName: String = "", durationS: Int = 300): Boolean {
-        val payload = JSONObject().apply {
-            put("type", "snooze_strict_zone")
-            if (zoneName.isNotBlank()) put("name", zoneName)
-            put("duration_s", durationS)
-        }.toString()
-        return sendText(payload)
-    }
-
     fun setToggle(key: String, value: Boolean): Boolean {
         val payload = JSONObject().apply {
             put("type", "set_toggle")

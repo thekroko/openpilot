@@ -98,7 +98,6 @@ class DashboardRenderer {
     private val tabHitRects = mutableMapOf<DashboardTab, RectF>()
     private val navActionHitRects = mutableMapOf<Int, RectF>()
     private val toggleHitRects = mutableMapOf<String, RectF>()
-    private var zonesSnoozeRect: RectF? = null
 
     @Synchronized
     fun hitTestTab(x: Float, y: Float): DashboardTab? {
@@ -128,12 +127,6 @@ class DashboardRenderer {
             }
         }
         return null
-    }
-
-    @Synchronized
-    fun hitTestZonesSnooze(x: Float, y: Float): Boolean {
-        val r = zonesSnoozeRect ?: return false
-        return x >= r.left - 8f && x <= r.right + 8f && y >= r.top - 10f && y <= r.bottom + 10f
     }
 
     fun draw(
@@ -173,7 +166,6 @@ class DashboardRenderer {
 
         synchronized(this) {
             if (tab != DashboardTab.TUNE) toggleHitRects.clear()
-            if (tab != DashboardTab.ZONES) zonesSnoozeRect = null
             if (tab != DashboardTab.NAV) navActionHitRects.clear()
         }
 
@@ -401,7 +393,7 @@ class DashboardRenderer {
         val x3 = x2 + col2W + gap
         drawCard(canvas, x3, y, x3 + col3W, y + h, 9f * s)
         val isCam = cur.comma.slSrc == "camera"
-        val isStrict = cur.zones.activeName.isNotBlank() && !cur.zones.snoozed
+        val isStrict = cur.zones.activeName.isNotBlank()
         val sl = cur.comma.speedLimit
         val signH = h - 8f * s
         val signW = (signH * 0.90f).coerceAtMost(col3W - 10f * s)
@@ -2050,39 +2042,18 @@ class DashboardRenderer {
 
         val badgeText = when {
             !z.enabled -> "OFF"
-            z.activeName.isNotBlank() && z.snoozed -> "SNOOZED"
             z.activeName.isNotBlank() -> "ACTIVE"
             else -> "ARMED"
         }
         val badgeColor = when {
             !z.enabled -> textMuted
-            z.activeName.isNotBlank() && z.snoozed -> amber
             z.activeName.isNotBlank() -> red
             else -> green
         }
-        synchronized(this) {
-            if (z.enabled && z.activeName.isNotBlank() && !z.snoozed) {
-                val btnW = 92f * s
-                val btnH = 24f * s
-                val r = RectF(x + w - pad - btnW, y + 6f * s, x + w - pad, y + 6f * s + btnH)
-                zonesSnoozeRect = r
-                fillPaint.color = Color.argb(65, 250, 204, 21)
-                canvas.drawRoundRect(r, 6f * s, 6f * s, fillPaint)
-                strokePaint.color = amber
-                strokePaint.strokeWidth = 1.8f * s
-                canvas.drawRoundRect(r, 6f * s, 6f * s, strokePaint)
-                textPaint.color = amber
-                textPaint.textSize = 13f * s
-                textPaint.textAlign = Paint.Align.CENTER
-                canvas.drawText("SNOOZE", r.centerX(), r.centerY() + 4.5f * s, textPaint)
-            } else {
-                zonesSnoozeRect = null
-                labelPaint.color = badgeColor
-                labelPaint.textSize = 14.5f * s
-                labelPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(badgeText, x + w - pad, headerY, labelPaint)
-            }
-        }
+        labelPaint.color = badgeColor
+        labelPaint.textSize = 14.5f * s
+        labelPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText(badgeText, x + w - pad, headerY, labelPaint)
 
         val listTop = y + 34f * s
         val listBottom = y + h - 8f * s

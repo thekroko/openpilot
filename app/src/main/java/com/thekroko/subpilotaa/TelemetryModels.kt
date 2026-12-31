@@ -319,7 +319,6 @@ data class MissingSignInfo(
 data class ZonesTelemetry(
     val enabled: Boolean = true,
     val activeName: String = "",
-    val snoozed: Boolean = false,
     val items: List<StrictZoneInfo> = emptyList(),
     val missingTotal: Int = 0,
     val missingSigns: List<MissingSignInfo> = emptyList()
@@ -388,7 +387,6 @@ object TelemetryParser {
             val zones = ZonesTelemetry(
                 enabled = zObj?.optBoolean("enabled", true) ?: true,
                 activeName = zObj?.optString("active_name", "") ?: "",
-                snoozed = zObj?.optBoolean("snoozed", false) ?: false,
                 items = zoneItems,
                 missingTotal = zObj?.optInt("missing_total", missingSigns.size) ?: 0,
                 missingSigns = missingSigns
@@ -639,7 +637,6 @@ class DemoTelemetryGenerator {
             zones = ZonesTelemetry(
                 enabled = true,
                 activeName = if (strictEvent) "Zone A" else "",
-                snoozed = false,
                 items = listOf(
                     StrictZoneInfo("Zone A", if (strictEvent) 0.2f else 1.4f, 1600, 25, "25 mph", strictEvent, strictEvent),
                     StrictZoneInfo("Zone B", 5.8f, 1200, 35, "35 mph", false, false),

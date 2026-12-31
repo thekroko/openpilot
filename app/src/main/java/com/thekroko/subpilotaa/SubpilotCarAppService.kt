@@ -71,20 +71,10 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
     private var scrollAccumX: Float = 0f
     private var lastScrollEventMs: Long = 0L
     private var lastSwipeSwitchMs: Long = 0L
-    private var lastSnoozeBtnVisible: Boolean = false
-    private var lastSnoozeInvalidateMs: Long = 0L
 
     private val renderTick = object : Runnable {
         override fun run() {
             if (!isResumed) return
-            val latestZones = TelemetryClient.history.latest()?.zones
-            val snoozeVis = latestZones != null && latestZones.enabled && latestZones.activeName.isNotBlank() && !latestZones.snoozed
-            val nowMs = SystemClock.uptimeMillis()
-            if (snoozeVis != lastSnoozeBtnVisible && (nowMs - lastSnoozeInvalidateMs) >= 1500L) {
-                lastSnoozeBtnVisible = snoozeVis
-                lastSnoozeInvalidateMs = nowMs
-                invalidate()
-            }
             drawFrame()
             handler.postDelayed(this, 66L)
         }
@@ -164,15 +154,6 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
                 }
                 return
-            }
-        }
-        if (activeTab == DashboardTab.ZONES && renderer.hitTestZonesSnooze(x, y)) {
-            val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
-            val label = zName.ifBlank { "strict zone" }
-            if (TelemetryClient.snoozeStrictZone(zName)) {
-                CarToast.makeText(carContext, "Snoozed $label for this pass", CarToast.LENGTH_SHORT).show()
-            } else {
-                CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
             }
         }
     }
@@ -340,11 +321,11 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
             .setSingleList(listBuilder.build())
             .build()
 
-        // Always-available 1-tap Mark Event button (+ dynamic Snooze button when a Strict Zone is active)
+        // Always-available 1-tap Mark Event button
         val markIcon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_mark_event))
             .setTint(CarColor.YELLOW)
             .build()
-        val actionStripBuilder = ActionStrip.Builder()
+        val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
                     .setTitle("Mark")
@@ -366,28 +347,7 @@ class DashboardScreen(carContext: CarContext) : Screen(carContext), SurfaceCallb
                     }
                     .build()
             )
-        val latestZones = TelemetryClient.history.latest()?.zones
-        if (latestZones != null && latestZones.enabled && latestZones.activeName.isNotBlank() && !latestZones.snoozed) {
-            val snoozeIcon = CarIcon.Builder(IconCompat.createWithResource(carContext, R.drawable.ic_snooze))
-                .setTint(CarColor.YELLOW)
-                .build()
-            actionStripBuilder.addAction(
-                Action.Builder()
-                    .setTitle("Snooze")
-                    .setIcon(snoozeIcon)
-                    .setOnClickListener {
-                        val zName = TelemetryClient.history.latest()?.zones?.activeName ?: ""
-                        val label = zName.ifBlank { "strict zone" }
-                        if (TelemetryClient.snoozeStrictZone(zName)) {
-                            CarToast.makeText(carContext, "Snoozed $label for this pass", CarToast.LENGTH_SHORT).show()
-                        } else {
-                            CarToast.makeText(carContext, "Not connected to Comma 4", CarToast.LENGTH_SHORT).show()
-                        }
-                    }
-                    .build()
-            )
-        }
-        val actionStrip = actionStripBuilder.build()
+            .build()
 
         // Action.PAN in MapController unlocks horizontal swipe gestures on the custom right Canvas
         val mapController = MapController.Builder()
