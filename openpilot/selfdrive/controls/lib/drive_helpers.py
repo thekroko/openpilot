@@ -8,9 +8,9 @@ CONTROL_N = 17
 MAX_CURVATURE = 0.2
 MIN_STABLE_DELAY = 0.3
 
-# EU guidelines
+# EU guidelines (raised slightly from 3.0 -> 3.3 m/s^2 so banked downhill hairpins can use full EPS torque)
 MAX_LATERAL_JERK = 5.0  # m/s^3
-MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
+MAX_LATERAL_ACCEL_NO_ROLL = 3.3  # m/s^2
 
 
 def should_stop(v_ego: float, a_target: float) -> bool:

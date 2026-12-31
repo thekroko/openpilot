@@ -28,24 +28,40 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
-MAP_CURVE_SPEED_SCALE = 1.20  # ~sqrt(2.88 / 2.0): scales mapd's ~2.0 m/s^2 target speeds to ~2.2-2.6 m/s^2 real-world on rural OSM roads
+MAP_CURVE_SPEED_SCALE = 1.20  # ~sqrt(2.88 / 2.0) for highway curves (>= 14 m/s raw)
+MAP_CURVE_SPEED_SCALE_LOW = 1.00  # preserve ~2.0 m/s^2 target on tight hairpins (<= 9 m/s raw)
+MAP_CURVE_SPEED_SCALE_BP = (9.0, 14.0)  # m/s raw mapd speed (~20..31 mph)
+
+
+def _scale_map_velocity(raw_v: float, scale: float = MAP_CURVE_SPEED_SCALE) -> float:
+  """Speed-dependent curve scaling: 1.00x on tight hairpins (<= 9 m/s raw), ramping to `scale` at >= 14 m/s raw."""
+  if scale <= MAP_CURVE_SPEED_SCALE_LOW:
+    return raw_v * scale
+  lo, hi = MAP_CURVE_SPEED_SCALE_BP
+  if raw_v <= lo:
+    eff_scale = MAP_CURVE_SPEED_SCALE_LOW
+  elif raw_v >= hi:
+    eff_scale = scale
+  else:
+    eff_scale = MAP_CURVE_SPEED_SCALE_LOW + (scale - MAP_CURVE_SPEED_SCALE_LOW) * (raw_v - lo) / (hi - lo)
+  return raw_v * eff_scale
 
 
 def smooth_map_velocities(target_velocities: list[dict], scale: float = MAP_CURVE_SPEED_SCALE) -> list[float]:
-  """3-point median filter + scale on MapTargetVelocities to reject single-vertex OSM polyline kinks."""
+  """3-point median filter + speed-dependent scaling on MapTargetVelocities to reject single-vertex OSM kinks."""
   n = len(target_velocities)
   raw = [float(p["velocity"]) for p in target_velocities]
   if n == 0:
     return []
   if n == 1:
-    return [raw[0] * scale]
+    return [_scale_map_velocity(raw[0], scale)]
   # Reject a lone dip shifted to index 0 (already passing/exiting) when mapd drops prior points
-  smoothed = [max(raw[0], raw[1]) * scale]
+  smoothed = [_scale_map_velocity(max(raw[0], raw[1]), scale)]
   for i in range(1, n - 1):
     a, b, c = raw[i - 1], raw[i], raw[i + 1]
     med = a + b + c - min(a, b, c) - max(a, b, c)
-    smoothed.append(med * scale)
-  smoothed.append(raw[-1] * scale)
+    smoothed.append(_scale_map_velocity(med, scale))
+  smoothed.append(_scale_map_velocity(raw[-1], scale))
   return smoothed
 
 
