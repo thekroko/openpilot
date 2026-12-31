@@ -786,6 +786,33 @@ class TestSubpilotIntegration(unittest.TestCase):
       _tick(False)
     self.assertFalse(ctrl._dash_lead_visible)
 
+    # 5. Silent steerRequired DM pre-warning must NOT send LKAS_Alert_Msg=1 (yellow HUD LED); audible steerRequired MUST
+    _, lkas_silent_dm, _ = subarucan.create_es_lkas_state(
+      packer, 0, base_lkas, True, car.CarControl.HUDControl.VisualAlert.steerRequired,
+      True, True, False, False, long_enabled=True, audible_alert=False,
+    )
+    self.assertEqual((lkas_silent_dm[1] >> 4) & 0x7, 0)
+    _, lkas_audible_dm, _ = subarucan.create_es_lkas_state(
+      packer, 0, base_lkas, True, car.CarControl.HUDControl.VisualAlert.steerRequired,
+      True, True, False, False, long_enabled=True, audible_alert=True,
+    )
+    self.assertEqual((lkas_audible_dm[1] >> 4) & 0x7, 1)
+
+  def test_scc_map_velocity_median_smoothing(self):
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_controller import (
+      MAP_CURVE_SPEED_SCALE,
+      smooth_map_velocities,
+    )
+    self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.20, places=2)
+    # Single kinky OSM vertex (14 m/s between 22 m/s neighbors) is rejected by 3-point median
+    pts_kink = [{"velocity": v} for v in (22.0, 22.0, 14.0, 22.0, 22.0)]
+    sm_kink = smooth_map_velocities(pts_kink, scale=1.20)
+    self.assertAlmostEqual(min(sm_kink), 22.0 * 1.20, places=2)
+    # Genuine multi-point curve (3 consecutive 15 m/s vertices) is preserved verbatim (scaled)
+    pts_curve = [{"velocity": v} for v in (22.0, 15.0, 15.0, 15.0, 22.0)]
+    sm_curve = smooth_map_velocities(pts_curve, scale=1.20)
+    self.assertAlmostEqual(min(sm_curve), 15.0 * 1.20, places=2)
+
 
 if __name__ == "__main__":
   unittest.main()

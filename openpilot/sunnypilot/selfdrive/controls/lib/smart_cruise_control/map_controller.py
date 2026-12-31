@@ -28,7 +28,22 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
-MAP_CURVE_SPEED_SCALE = 1.12  # ~sqrt(2.5 / 2.0): scales mapd's ~2.0 m/s^2 target speeds to ~2.5 m/s^2
+MAP_CURVE_SPEED_SCALE = 1.20  # ~sqrt(2.88 / 2.0): scales mapd's ~2.0 m/s^2 target speeds to ~2.2-2.6 m/s^2 real-world on rural OSM roads
+
+
+def smooth_map_velocities(target_velocities: list[dict], scale: float = MAP_CURVE_SPEED_SCALE) -> list[float]:
+  """3-point median filter + scale on MapTargetVelocities to reject single-vertex OSM polyline kinks."""
+  n = len(target_velocities)
+  raw = [float(p["velocity"]) for p in target_velocities]
+  if n < 3:
+    return [v * scale for v in raw]
+  smoothed = [raw[0] * scale]
+  for i in range(1, n - 1):
+    a, b, c = raw[i - 1], raw[i], raw[i + 1]
+    med = a + b + c - min(a, b, c) - max(a, b, c)
+    smoothed.append(med * scale)
+  smoothed.append(raw[-1] * scale)
+  return smoothed
 
 
 def velocities_from_param(param: str, params: Params):
@@ -131,7 +146,9 @@ class SmartCruiseControlMap:
         min_idx = i
 
     # only look at values from our current position forward
+    smoothed_all = smooth_map_velocities(self.target_velocities)
     forward_points = self.target_velocities[min_idx:]
+    forward_velocities = smoothed_all[min_idx:]
     forward_distances = distances[min_idx:]
 
     # find velocities that we are within the distance we need to adjust for
@@ -140,7 +157,7 @@ class SmartCruiseControlMap:
       target_velocity = forward_points[i]
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
-      tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
+      tv = forward_velocities[i]
       if tv > self.v_ego:
         continue
 
@@ -192,7 +209,7 @@ class SmartCruiseControlMap:
         target_velocity = forward_points[i]
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
-        tv = float(target_velocity["velocity"]) * MAP_CURVE_SPEED_SCALE
+        tv = forward_velocities[i]
         if tv > self.v_ego:
           continue
 

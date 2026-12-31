@@ -81,7 +81,7 @@ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long
 
 def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert, left_line, right_line, left_lane_depart, right_lane_depart,
                          long_enabled = False, long_active = False, standstill = False,
-                         lat_active = False, cruise_available = False):
+                         lat_active = False, cruise_available = False, audible_alert = True):
   values = {s: es_lkas_state_msg[s] for s in [
     "CHECKSUM",
     "LKAS_Alert_Msg",
@@ -134,8 +134,9 @@ def create_es_lkas_state(packer, frame, es_lkas_state_msg, enabled, visual_alert
   if values["LKAS_Alert_Msg"] == 7:
     values["LKAS_Alert_Msg"] = 0
 
-  # Show Keep hands on wheel alert for openpilot steerRequired alert
-  if visual_alert == VisualAlert.steerRequired:
+  # Show Keep hands on wheel alert (yellow HUD LED) only on escalated audible steerRequired alerts,
+  # not silent/flickering DM pre-warnings that already display on the comma screen.
+  if visual_alert == VisualAlert.steerRequired and audible_alert:
     values["LKAS_Alert_Msg"] = 1
 
   # Ensure we don't overwrite potentially more important alerts from stock (e.g. FCW)

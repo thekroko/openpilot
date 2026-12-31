@@ -30,11 +30,12 @@ LEAD_ON_DEBOUNCE_FRAMES = int(0.3 / DT_CTRL)  # 0.3 s ON-debounce to reject far-
 LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only OFF-hold to prevent cluster lead icon flicker
 
 # Alpha Longitudinal EyeSight ACC stereo lead-braking guard thresholds (2020 Ascent Brake_Pressure units)
-EYESIGHT_GUARD_ENTRY_BRAKE = 450  # ~-2.1 m/s^2 drastic stereo lead braking (avoids mild follow-distance windup)
-EYESIGHT_GUARD_EXIT_BRAKE = 180   # hysteresis floor to prevent chatter
-EYESIGHT_GUARD_RATE_UP = 120      # max Brake_Pressure increase per 20 Hz tick (~0.2 s smooth entry ramp)
-EYESIGHT_GUARD_LEAD_DECAY = 0.25  # m/s^2 per second decay of recent openpilot lead-braking memory
-EYESIGHT_GUARD_LEAD_MIN_SEEN_FRAMES = int(0.3 / DT_CTRL)   # lead must be tracked >= 0.3 s to count as departing
+EYESIGHT_GUARD_ENTRY_BRAKE = 450    # ~-2.1 m/s^2 drastic stereo lead braking when openpilot is NOT braking for the lead
+EYESIGHT_GUARD_TRACKED_BRAKE = 650  # higher bar when openpilot already sees & is actively braking for the lead
+EYESIGHT_GUARD_EXIT_BRAKE = 180     # hysteresis floor to prevent chatter
+EYESIGHT_GUARD_RATE_UP = 120        # max Brake_Pressure increase per 20 Hz tick (~0.2 s smooth entry ramp)
+EYESIGHT_GUARD_LEAD_DECAY = 0.25    # m/s^2 per second decay of recent openpilot lead-braking memory
+EYESIGHT_GUARD_LEAD_MIN_SEEN_FRAMES = int(0.3 / DT_CTRL)   # lead must be tracked >= 0.3 s to count as departing / clear lost grace
 EYESIGHT_GUARD_LEAD_LOST_FRAMES = int(3.0 / DT_CTRL)       # 3.0 s grace window after openpilot clears a tracked lead
 
 
@@ -240,12 +241,15 @@ class CarController(CarControllerBase, SnGCarController):
         op_lead_visible = bool(hud_control.leadVisible)
         blinker_on = bool(getattr(CS.out, "leftBlinker", False)) or bool(getattr(CS.out, "rightBlinker", False))
 
-        # Suppress phantom EyeSight braking ONLY when a tracked lead just exited the lane (3.0 s grace period)
-        # or openpilot is already releasing brake pressure behind a departing lead — while still firing immediately
-        # if openpilot NEVER saw a stopped/slow car ahead (leadVisible stayed False).
+        # Suppress phantom EyeSight braking when a tracked lead just exited the lane (3.0 s grace period —
+        # immune to single-frame leadVisible flickers) or openpilot is already releasing brake pressure behind a
+        # departing lead — while still firing immediately if openpilot NEVER saw a stopped/slow car ahead.
         if op_lead_visible:
           self._op_lead_seen_frames = min(self._op_lead_seen_frames + 1, EYESIGHT_GUARD_LEAD_MIN_SEEN_FRAMES)
-          self._es_guard_lead_lost_frames = 0
+          if self._op_lead_seen_frames >= EYESIGHT_GUARD_LEAD_MIN_SEEN_FRAMES:
+            self._es_guard_lead_lost_frames = 0
+          elif self._es_guard_lead_lost_frames > 0:
+            self._es_guard_lead_lost_frames -= 1
           if actuators.accel < self._recent_lead_brake_a:
             self._recent_lead_brake_a = float(actuators.accel)
           else:
@@ -260,14 +264,15 @@ class CarController(CarControllerBase, SnGCarController):
 
         lead_recently_lost = self._es_guard_lead_lost_frames > 0
         lead_releasing = (
-          self._recent_lead_brake_a <= -0.70
-          and float(actuators.accel) >= self._recent_lead_brake_a + 0.45
-          and float(actuators.accel) > -0.40
+          self._recent_lead_brake_a <= -0.60
+          and float(actuators.accel) >= self._recent_lead_brake_a + 0.20
         )
+        op_braking_tracked = op_lead_visible and float(actuators.accel) <= -0.50
+        entry_bp = EYESIGHT_GUARD_TRACKED_BRAKE if op_braking_tracked else EYESIGHT_GUARD_ENTRY_BRAKE
 
         was_latched = self._es_brake_guard_latched
         if es_activated and es_brake_active and es_car_follow and not blinker_on and not lead_recently_lost and not lead_releasing:
-          if es_bp >= EYESIGHT_GUARD_ENTRY_BRAKE:
+          if es_bp >= entry_bp:
             self._es_brake_guard_latched = True
           elif es_bp < EYESIGHT_GUARD_EXIT_BRAKE:
             self._es_brake_guard_latched = False
@@ -387,12 +392,14 @@ class CarController(CarControllerBase, SnGCarController):
                                                         CS.cruise_set_speed_cluster, dash_brake_lights, pcb_off,
                                                         brake_pressed=brake_pressed, standstill=CS.out.standstill))
 
+        audible_alert = hud_control.audibleAlert != structs.CarControl.HUDControl.AudibleAlert.none
         can_sends.append(subarucan.create_es_lkas_state(self.packer, self.frame // 10, CS.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
                                                         hud_control.leftLaneVisible, hud_control.rightLaneVisible,
                                                         hud_control.leftLaneDepart, hud_control.rightLaneDepart,
                                                         long_enabled=effective_alpha,
                                                         long_active=CC.longActive, standstill=CS.out.standstill,
-                                                        lat_active=CC.latActive, cruise_available=CS.out.cruiseState.available))
+                                                        lat_active=CC.latActive, cruise_available=CS.out.cruiseState.available,
+                                                        audible_alert=audible_alert))
 
         if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
           can_sends.append(subarucan.create_es_infotainment(self.packer, self.frame // 10, CS.es_infotainment_msg, hud_control.visualAlert))

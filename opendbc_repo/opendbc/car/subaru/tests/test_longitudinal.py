@@ -698,6 +698,29 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
+    # Turning-out lead with partial release (-0.92 -> -0.67 m/s^2, still negative): suppressed by lead_releasing
+    ctrl_partial = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    _run(ctrl_partial, accel=-0.92, es_bp=405, car_follow=1, lead_visible=True)
+    act, vl = _run(ctrl_partial, accel=-0.67, es_bp=520, car_follow=1, lead_visible=True)
+    self.assertEqual(act.speed, 0.0)
+
+    # Single-frame leadVisible flicker during 3.0 s grace window must NOT wipe grace and allow phantom re-latch
+    ctrl_flick = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    for _ in range(35):
+      _run(ctrl_flick, accel=-0.2, es_bp=250, car_follow=1, lead_visible=True)
+    _run(ctrl_flick, accel=0.0, es_bp=560, car_follow=1, lead_visible=False)
+    _run(ctrl_flick, accel=0.0, es_bp=560, car_follow=1, lead_visible=True)  # 1-frame flicker
+    act, vl = _run(ctrl_flick, accel=0.0, es_bp=560, car_follow=1, lead_visible=False)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
+
+    # Tracked lead while openpilot is already actively braking (-1.3 m/s^2): moderate EyeSight 531 ignored, extreme 700 fires
+    ctrl_brk = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    act, vl = _run(ctrl_brk, accel=-1.3, es_bp=531, car_follow=1, lead_visible=True)
+    self.assertEqual(act.speed, 0.0)
+    act, vl = _run(ctrl_brk, accel=-1.3, es_bp=700, car_follow=1, lead_visible=True)
+    self.assertEqual(act.speed, 1.0)
+
   def test_stale_bus2_blocks_alpha_long_tx_and_aeb_guard(self):
     cp, cp_sp = _make_ascent_cp(alpha_long=True)
     cp_sp.flags |= SubaruFlagsSP.EYESIGHT_BRAKE_GUARD.value
