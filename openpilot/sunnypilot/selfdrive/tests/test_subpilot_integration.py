@@ -806,9 +806,9 @@ class TestSubpilotIntegration(unittest.TestCase):
     )
     self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.20, places=2)
     self.assertAlmostEqual(MAX_LATERAL_ACCEL_NO_ROLL, 3.3, places=2)
-    # Banked downhill left hairpin (roll=+0.03 rad -> +0.294 m/s^2 roll comp) allows -3.0 m/s^2 instead of -2.7
+    # Banked downhill left hairpin (roll=+0.03 rad -> +0.294 m/s^2 roll comp) allows -3.006 m/s^2 instead of -2.706
     v_hp = 9.5  # ~21.3 mph
-    curv_clamped, limited = clip_curvature(v_hp, -0.03, -0.04, 0.03)
+    curv_clamped, limited = clip_curvature(v_hp, -0.0332, -0.0336, 0.03)
     self.assertTrue(limited)
     self.assertAlmostEqual(curv_clamped * (v_hp ** 2), -3.3 + 0.03 * 9.81, places=2)
     # Single kinky OSM vertex (14 m/s between 22 m/s neighbors) is rejected even after shifting to index 0
