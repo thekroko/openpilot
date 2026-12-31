@@ -19,9 +19,9 @@ from openpilot.common.swaglog import cloudlog
 METERS_PER_MILE = 1609.344
 ALPHA_LONG_METERS_KEY = "alpha_long_meters"
 
-_FLUSH_MIN_DISTANCE_M = 160.9344  # flush every 0.1 mi while engaged
-_FLUSH_PERIOD_S = 30.0            # or every 30 s with >= 5 m accumulated
-_FLUSH_DISENGAGE_MIN_M = 5.0      # flush when disengaging if >= 5 m accumulated
+_FLUSH_MIN_DISTANCE_M = 8046.72   # flush every 5.0 mi while continuously engaged (~12 writes/hr highway)
+_FLUSH_PERIOD_S = 300.0           # or every 5 min with >= 1.0 mi accumulated
+_FLUSH_DISENGAGE_MIN_M = 1609.344 # flush on disengage only if >= 1.0 mi accumulated (shutdown always flushes)
 _MAX_DT_S = 0.5                   # clamp dt across stalls / startup gaps
 _READ_CACHE_INTERVAL_S = 1.0
 
@@ -193,9 +193,9 @@ class AlphaLongOdometer:
 
   def _writer_loop(self) -> None:
     while not self._stop_event.is_set():
-      self._flush_event.wait(timeout=5.0)
-      self._flush_event.clear()
-      self._commit_pending()
+      if self._flush_event.wait(timeout=5.0):
+        self._flush_event.clear()
+        self._commit_pending()
 
   def flush(self) -> float:
     return self._commit_pending()

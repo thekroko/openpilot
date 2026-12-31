@@ -843,7 +843,7 @@ class TestSubpilotIntegration(unittest.TestCase):
       odo = AlphaLongOdometer(path=stats_path, start_worker=False)
       self.assertEqual(read_alpha_long_miles(path=stats_path, force=True), 0.0)
 
-      # 10 s at 20 m/s with Alpha Long active -> 200 m; 5 s inactive -> 0 m; large dt stall (5.0 s) ignored
+      # 10 s at 20 m/s with Alpha Long active -> 200 m (< 1 mi: must NOT trigger mid-drive flash flush)
       t = 100.0
       odo.update(t, 20.0, True)
       for _ in range(100):
@@ -852,6 +852,7 @@ class TestSubpilotIntegration(unittest.TestCase):
       for _ in range(50):
         t += 0.1
         odo.update(t, 20.0, False)
+      self.assertFalse(odo._flush_event.is_set())
       t += 5.0  # > 0.5 s stall must be ignored
       odo.update(t, 30.0, True)
       odo.close()
