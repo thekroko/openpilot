@@ -17,6 +17,10 @@ from openpilot.selfdrive.ui.mici.layouts.home import (
   MiciHomeLayout,
 )
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
+from openpilot.sunnypilot.system.alpha_long_odometer import (
+  format_alpha_long_miles,
+  read_alpha_long_miles,
+)
 from openpilot.sunnypilot.system.ble.connect_phone import phone_indicator, read_status
 from openpilot.sunnypilot.system.user_defaults import (
   SUBARU_LIVE_LONG_MODE_KEY,
@@ -37,6 +41,8 @@ LONG_BADGE_ICON_GAP = 7.0
 LONG_BADGE_REFRESH_S = 0.5
 LONG_BADGE_ORANGE = rl.Color(255, 149, 0, 255)
 LONG_BADGE_GREEN = rl.Color(46, 204, 113, 255)
+ALPHA_MILES_FONT_SIZE = 32
+ALPHA_MILES_COLOR = rl.Color(215, 215, 215, 230)
 
 
 def _build_atom_orbits(segments: int = 24, aspect: float = 0.42) -> list[list[tuple[float, float]]]:
@@ -81,6 +87,7 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     self._status_bar_layout.add_widget(self._bluetooth_icon)
     self._long_badge: tuple[str, rl.Color] | None = None
     self._long_badge_last_t: float = -1.0
+    self._alpha_miles_text: str = ""
 
   def _update_state(self):
     super()._update_state()
@@ -97,7 +104,8 @@ class MiciHomeLayoutSP(MiciHomeLayout):
 
   def _refresh_long_badge(self):
     now = rl.get_time()
-    if self._long_badge_last_t >= 0.0 and (now - self._long_badge_last_t) < LONG_BADGE_REFRESH_S:
+    force = self._long_badge_last_t < 0.0
+    if not force and (now - self._long_badge_last_t) < LONG_BADGE_REFRESH_S:
       return
     self._long_badge_last_t = now
     params = ui_state.params
@@ -112,6 +120,8 @@ class MiciHomeLayoutSP(MiciHomeLayout):
         self._long_badge = ("alpha", LONG_BADGE_ORANGE)
     else:
       self._long_badge = None
+    alpha_mi = read_alpha_long_miles(params=params, force=force)
+    self._alpha_miles_text = format_alpha_long_miles(alpha_mi) if (alpha_mi > 0.0 or self._long_badge is not None) else ""
 
   def _render(self, rect):
     wake_progress = None
@@ -124,30 +134,50 @@ class MiciHomeLayoutSP(MiciHomeLayout):
     super()._render(rect)
 
     self._refresh_long_badge()
-    if self._long_badge is None:
+    if self._long_badge is None and not self._alpha_miles_text:
       return
 
-    label_text, color = self._long_badge
     font = gui_app.font(FontWeight.SEMI_BOLD)
-    text_size = measure_text_cached(font, label_text, LONG_BADGE_FONT_SIZE)
-    icon_d = LONG_BADGE_ICON_RADIUS * 2.0
-    total_w = icon_d + LONG_BADGE_ICON_GAP + text_size.x
-
-    badge_x = self.rect.x + self.rect.width - HOME_PADDING - total_w
     alert_count = self._alert_count_callback() if self._alert_count_callback else 0
-    if alert_count > 0:
-      badge_y = self.rect.y + self.rect.height - self._alerts_pill.rect.height - text_size.y - 6
-    else:
-      badge_y = self.rect.y + self.rect.height - 48 + (48 - text_size.y) / 2
 
-    icon_cx = badge_x + LONG_BADGE_ICON_RADIUS
-    icon_cy = badge_y + text_size.y / 2.0
-    _draw_atom_icon(icon_cx, icon_cy, LONG_BADGE_ICON_RADIUS, color)
-    rl.draw_text_ex(font, label_text, rl.Vector2(badge_x + icon_d + LONG_BADGE_ICON_GAP, badge_y), LONG_BADGE_FONT_SIZE, 0, color)
+    badge_x = self.rect.x + self.rect.width - HOME_PADDING
+    badge_y = self.rect.y + self.rect.height - 48
+    if self._long_badge is not None:
+      label_text, color = self._long_badge
+      text_size = measure_text_cached(font, label_text, LONG_BADGE_FONT_SIZE)
+      icon_d = LONG_BADGE_ICON_RADIUS * 2.0
+      total_w = icon_d + LONG_BADGE_ICON_GAP + text_size.x
 
-    if wake_progress is not None and wake_progress < 1.0:
-      pad = 4
-      self._fade_in(rl.Rectangle(badge_x - pad, badge_y - pad, total_w + pad * 2, text_size.y + pad * 2), wake_progress)
+      badge_x = self.rect.x + self.rect.width - HOME_PADDING - total_w
+      if alert_count > 0:
+        badge_y = self.rect.y + self.rect.height - self._alerts_pill.rect.height - text_size.y - 6
+      else:
+        badge_y = self.rect.y + self.rect.height - 48 + (48 - text_size.y) / 2
+
+      icon_cx = badge_x + LONG_BADGE_ICON_RADIUS
+      icon_cy = badge_y + text_size.y / 2.0
+      _draw_atom_icon(icon_cx, icon_cy, LONG_BADGE_ICON_RADIUS, color)
+      rl.draw_text_ex(font, label_text, rl.Vector2(badge_x + icon_d + LONG_BADGE_ICON_GAP, badge_y), LONG_BADGE_FONT_SIZE, 0, color)
+
+      if wake_progress is not None and wake_progress < 1.0:
+        pad = 4
+        self._fade_in(rl.Rectangle(badge_x - pad, badge_y - pad, total_w + pad * 2, text_size.y + pad * 2), wake_progress)
+
+    if self._alpha_miles_text:
+      miles_font = gui_app.font(FontWeight.ROMAN)
+      miles_size = measure_text_cached(miles_font, self._alpha_miles_text, ALPHA_MILES_FONT_SIZE)
+      if alert_count > 0 and self._long_badge is not None:
+        # Alerts pill lifts the badge into the commit row; place miles neatly to the left of the badge
+        miles_x = badge_x - 14 - miles_size.x
+        miles_y = badge_y + (LONG_BADGE_FONT_SIZE - miles_size.y) / 2.0
+      else:
+        # Align cleanly on the commit-hash row, right-aligned above the alpha badge
+        miles_x = self.rect.x + self.rect.width - HOME_PADDING - miles_size.x
+        miles_y = self.rect.y + 131
+      rl.draw_text_ex(miles_font, self._alpha_miles_text, rl.Vector2(miles_x, miles_y), ALPHA_MILES_FONT_SIZE, 0, ALPHA_MILES_COLOR)
+      if wake_progress is not None and wake_progress < 1.0:
+        pad = 4
+        self._fade_in(rl.Rectangle(miles_x - pad, miles_y - pad, miles_size.x + pad * 2, miles_size.y + pad * 2), wake_progress)
 
   def _set_chestnut_visibility(self):
     usb_connected = ui_state.usb_connected

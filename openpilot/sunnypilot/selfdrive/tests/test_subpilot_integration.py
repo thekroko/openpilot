@@ -831,6 +831,48 @@ class TestSubpilotIntegration(unittest.TestCase):
     # 1-element highway list stays intact
     self.assertAlmostEqual(smooth_map_velocities([{"velocity": 20.0}], scale=1.20)[0], 24.0, places=2)
 
+  def test_alpha_long_odometer_integration_and_formatting(self):
+    from openpilot.sunnypilot.system.alpha_long_odometer import (
+      AlphaLongOdometer,
+      METERS_PER_MILE,
+      format_alpha_long_miles,
+      read_alpha_long_miles,
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+      stats_path = Path(tmp) / "subpilot_stats.json"
+      odo = AlphaLongOdometer(path=stats_path, start_worker=False)
+      self.assertEqual(read_alpha_long_miles(path=stats_path, force=True), 0.0)
+
+      # 10 s at 20 m/s with Alpha Long active -> 200 m; 5 s inactive -> 0 m; large dt stall (5.0 s) ignored
+      t = 100.0
+      odo.update(t, 20.0, True)
+      for _ in range(100):
+        t += 0.1
+        odo.update(t, 20.0, True)
+      for _ in range(50):
+        t += 0.1
+        odo.update(t, 20.0, False)
+      t += 5.0  # > 0.5 s stall must be ignored
+      odo.update(t, 30.0, True)
+      odo.close()
+
+      miles = read_alpha_long_miles(path=stats_path, force=True)
+      self.assertAlmostEqual(miles, 200.0 / METERS_PER_MILE, places=4)
+
+      # Second session appends cleanly on top of persisted total
+      odo2 = AlphaLongOdometer(path=stats_path, start_worker=False)
+      t2 = 200.0
+      odo2.update(t2, 20.0, True)
+      for _ in range(100):
+        t2 += 0.1
+        odo2.update(t2, 20.0, True)
+      odo2.close()
+      self.assertAlmostEqual(read_alpha_long_miles(path=stats_path, force=True), 400.0 / METERS_PER_MILE, places=4)
+
+      self.assertEqual(format_alpha_long_miles(0.0), "0.0 mi")
+      self.assertEqual(format_alpha_long_miles(142.34), "142.3 mi")
+      self.assertEqual(format_alpha_long_miles(1245.7), "1,246 mi")
+
 
 if __name__ == "__main__":
   unittest.main()

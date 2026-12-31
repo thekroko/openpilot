@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import time
 from numbers import Number
 
 from openpilot.cereal import log
@@ -25,6 +26,7 @@ from openpilot.selfdrive.modeld.modeld import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
+from openpilot.sunnypilot.system.alpha_long_odometer import AlphaLongOdometer
 
 State = log.SelfdriveState.OpenpilotState
 LaneChangeState = log.LaneChangeState
@@ -69,6 +71,7 @@ class Controls(ControlsExt):
       and self.CP.openpilotLongitudinalControl
       and (self.CP_SP.flags & SubaruFlagsSP.LIVE_LONG_SWITCH)
     )
+    self._alpha_long_odometer = AlphaLongOdometer(params=self.params)
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
@@ -155,11 +158,25 @@ class Controls(ControlsExt):
     if es_holding_long:
       self.LoC.reset()
 
+    alpha_long_active = (
+      bool(self.CP.openpilotLongitudinalControl)
+      and bool(CC.longActive)
+      and not (self._subaru_live_long_switch and car_out_code >= 10)
+    )
+    self._alpha_long_odometer.update(time.monotonic(), float(CS.vEgo), alpha_long_active)
+
     # accel PID loop
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, self.CP_SP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
     if es_holding_long:
       self.LoC.reset()
+
+    alpha_long_active = (
+      bool(self.CP.openpilotLongitudinalControl)
+      and bool(CC.longActive)
+      and not (self._subaru_live_long_switch and car_out_code >= 10)
+    )
+    self._alpha_long_odometer.update(time.monotonic(), float(CS.vEgo), alpha_long_active)
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
@@ -270,13 +287,16 @@ class Controls(ControlsExt):
 
   def run(self):
     rk = Ratekeeper(100, print_delay_threshold=None)
-    while True:
-      self.update()
-      CC, lac_log = self.state_control()
-      self.publish(CC, lac_log)
-      self.get_params_sp(self.sm)
-      self.run_ext(self.sm, self.pm)
-      rk.monitor_time()
+    try:
+      while True:
+        self.update()
+        CC, lac_log = self.state_control()
+        self.publish(CC, lac_log)
+        self.get_params_sp(self.sm)
+        self.run_ext(self.sm, self.pm)
+        rk.monitor_time()
+    finally:
+      self._alpha_long_odometer.close()
 
 
 def main():
