@@ -799,12 +799,18 @@ class TestSubpilotIntegration(unittest.TestCase):
     self.assertEqual((lkas_audible_dm[1] >> 4) & 0x7, 1)
 
   def test_scc_map_velocity_median_smoothing(self):
+    import json
+    import math
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
     from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL, clip_curvature
     from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.map_controller import (
       MAP_CURVE_SPEED_SCALE,
+      R,
+      SmartCruiseControlMap,
       smooth_map_velocities,
     )
-    self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.20, places=2)
+    self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.35, places=2)
     self.assertAlmostEqual(MAX_LATERAL_ACCEL_NO_ROLL, 3.3, places=2)
     # Banked downhill left hairpin (roll=+0.03 rad -> +0.294 m/s^2 roll comp) allows -3.006 m/s^2 instead of -2.706
     v_hp = 9.5  # ~21.3 mph
@@ -813,23 +819,63 @@ class TestSubpilotIntegration(unittest.TestCase):
     self.assertAlmostEqual(curv_clamped * (v_hp ** 2), -3.3 + 0.03 * 9.81, places=2)
     # Single kinky OSM vertex (14 m/s between 22 m/s neighbors) is rejected even after shifting to index 0
     pts_kink = [{"velocity": v} for v in (22.0, 22.0, 14.0, 22.0, 22.0)]
-    sm_kink = smooth_map_velocities(pts_kink, scale=1.20)
-    self.assertAlmostEqual(min(sm_kink), 22.0 * 1.20, places=2)
-    sm_kink_front = smooth_map_velocities([{"velocity": v} for v in (14.0, 22.0, 22.0)], scale=1.20)
-    self.assertAlmostEqual(min(sm_kink_front), 22.0 * 1.20, places=2)
-    # Genuine highway multi-point curve (15 m/s >= 14 m/s raw) gets full 1.20x scale
+    sm_kink = smooth_map_velocities(pts_kink, scale=1.35)
+    self.assertAlmostEqual(min(sm_kink), 22.0 * 1.35, places=2)
+    sm_kink_front = smooth_map_velocities([{"velocity": v} for v in (14.0, 22.0, 22.0)], scale=1.35)
+    self.assertAlmostEqual(min(sm_kink_front), 22.0 * 1.35, places=2)
+    # Genuine highway multi-point curve (15 m/s >= 15 m/s raw) gets full 1.35x scale
     pts_curve = [{"velocity": v} for v in (22.0, 15.0, 15.0, 15.0, 22.0)]
-    sm_curve = smooth_map_velocities(pts_curve, scale=1.20)
-    self.assertAlmostEqual(min(sm_curve), 15.0 * 1.20, places=2)
-    # Tight hairpin (7.5 m/s <= 9 m/s raw, ~16.8 mph) keeps 1.00x scale so EPS clears it hands-off
+    sm_curve = smooth_map_velocities(pts_curve, scale=1.35)
+    self.assertAlmostEqual(min(sm_curve), 15.0 * 1.35, places=2)
+    # Tight mountain curves & hairpins (<= 12 m/s raw, ~27 mph) keep 1.00x scale so EPS clears them hands-off
     pts_hp = [{"velocity": v} for v in (15.0, 7.5, 7.5, 7.5, 15.0)]
-    sm_hp = smooth_map_velocities(pts_hp, scale=1.20)
+    sm_hp = smooth_map_velocities(pts_hp, scale=1.35)
     self.assertAlmostEqual(min(sm_hp), 7.5, places=2)
-    # Mid-band (11.5 m/s raw) interpolates cleanly to 1.10x
-    sm_mid = smooth_map_velocities([{"velocity": 11.5}], scale=1.20)
-    self.assertAlmostEqual(sm_mid[0], 11.5 * 1.10, places=2)
+    self.assertAlmostEqual(smooth_map_velocities([{"velocity": 11.8}], scale=1.35)[0], 11.8, places=2)
+    # Mid-band (13.5 m/s raw, halfway between 12 and 15 m/s) interpolates cleanly to 1.175x
+    sm_mid = smooth_map_velocities([{"velocity": 13.5}], scale=1.35)
+    self.assertAlmostEqual(sm_mid[0], 13.5 * 1.175, places=2)
     # 1-element highway list stays intact
-    self.assertAlmostEqual(smooth_map_velocities([{"velocity": 20.0}], scale=1.20)[0], 24.0, places=2)
+    self.assertAlmostEqual(smooth_map_velocities([{"velocity": 20.0}], scale=1.35)[0], 27.0, places=2)
+
+    # Apex hold: slight undershoot below v_target before apex must NOT flicker off, and passing apex must release
+    scc = SmartCruiseControlMap()
+    scc.enabled = True
+    scc.frame = 1  # avoid periodic Params reload overriding scc.enabled
+    def lon_at(meters):
+      return (meters / R) * (180.0 / math.pi)
+    waypoints = [
+      {"latitude": 0.0, "longitude": lon_at(0.0), "velocity": 16.0},
+      {"latitude": 0.0, "longitude": lon_at(25.0), "velocity": 7.5},
+      {"latitude": 0.0, "longitude": lon_at(35.0), "velocity": 7.5},
+      {"latitude": 0.0, "longitude": lon_at(45.0), "velocity": 7.5},
+      {"latitude": 0.0, "longitude": lon_at(70.0), "velocity": 16.0},
+    ]
+    prev_map_tv = scc.mem_params.get("MapTargetVelocities")
+    try:
+      scc.mem_params.put("MapTargetVelocities", json.dumps(waypoints))
+      sm = MagicMock()
+      # 1) Approaching at 12 m/s (d=25m to hairpin): 2 ticks transition disabled -> enabled -> turning at 7.5 m/s
+      sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=lon_at(0.0))
+      scc.update(sm, True, False, 12.0, 0.0, 20.0)
+      scc.update(sm, True, False, 12.0, 0.0, 20.0)
+      self.assertTrue(scc.is_active)
+      self.assertAlmostEqual(scc.v_target, 7.5, places=2)
+      # 2) Slight undershoot (v_ego=7.2 < 7.5) while still approaching/at apex (15m & 35m): MUST stay active
+      for pos_m in (15.0, 35.0):
+        sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=lon_at(pos_m))
+        scc.update(sm, True, False, 7.2, 0.0, 20.0)
+        self.assertTrue(scc.is_active, f"SCC-Map flickered off before apex at pos={pos_m}m")
+        self.assertAlmostEqual(scc.v_target, 7.5, places=2)
+      # 3) Past apex (pos=65m, nearest is 70m @ 16 m/s): MUST release immediately
+      sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=lon_at(65.0))
+      scc.update(sm, True, False, 7.2, 0.0, 20.0)
+      self.assertFalse(scc.is_active)
+    finally:
+      if prev_map_tv is None:
+        scc.mem_params.remove("MapTargetVelocities")
+      else:
+        scc.mem_params.put("MapTargetVelocities", prev_map_tv)
 
   def test_alpha_long_odometer_integration_and_formatting(self):
     from openpilot.sunnypilot.system.alpha_long_odometer import (

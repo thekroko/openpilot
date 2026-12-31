@@ -28,13 +28,14 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
-MAP_CURVE_SPEED_SCALE = 1.20  # ~sqrt(2.88 / 2.0) for highway curves (>= 14 m/s raw)
-MAP_CURVE_SPEED_SCALE_LOW = 1.00  # preserve ~2.0 m/s^2 target on tight hairpins (<= 9 m/s raw)
-MAP_CURVE_SPEED_SCALE_BP = (9.0, 14.0)  # m/s raw mapd speed (~20..31 mph)
+MAP_CURVE_SPEED_SCALE = 1.35  # lift conservative highway mapd speeds (~1.2-1.5 m/s^2 raw -> ~2.2-2.7 m/s^2)
+MAP_CURVE_SPEED_SCALE_LOW = 1.00  # preserve raw mapd speeds (~2.1-2.5 m/s^2) on tight mountain curves/hairpins
+MAP_CURVE_SPEED_SCALE_BP = (12.0, 15.0)  # m/s raw mapd speed (~27..33.5 mph)
+CURVE_HOLD_MARGIN = 1.5  # m/s (~3.4 mph) hysteresis so slight undershoot holds speed through the apex
 
 
 def _scale_map_velocity(raw_v: float, scale: float = MAP_CURVE_SPEED_SCALE) -> float:
-  """Speed-dependent curve scaling: 1.00x on tight hairpins (<= 9 m/s raw), ramping to `scale` at >= 14 m/s raw."""
+  """Speed-dependent curve scaling: 1.00x on tight curves (<= 12 m/s raw), ramping to `scale` at >= 15 m/s raw."""
   if scale <= MAP_CURVE_SPEED_SCALE_LOW:
     return raw_v * scale
   lo, hi = MAP_CURVE_SPEED_SCALE_BP
@@ -177,38 +178,41 @@ class SmartCruiseControlMap:
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
       tv = forward_velocities[i]
-      if tv > self.v_ego:
+      if tv > self.v_ego + CURVE_HOLD_MARGIN or (self.v_cruise > 0 and tv >= self.v_cruise):
         continue
 
       d = forward_distances[i]
 
-      a_diff = (self.a_ego - TARGET_ACCEL)
-      accel_t = abs(a_diff / TARGET_JERK)
-      min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
-
-      max_d = 0
-      if tv > min_accel_v:
-        # calculate time needed based on target jerk
-        a = 0.5 * TARGET_JERK
-        b = self.a_ego
-        c = self.v_ego - tv
-        t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / (2 * a)
-        t_b = ((b**2 - 4 * a * c) ** 0.5 - b) / (2 * a)
-        if not isinstance(t_a, complex) and t_a > 0:
-          t = t_a
-        else:
-          t = t_b
-        if isinstance(t, complex):
-          continue
-
-        max_d = max_d + calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+      if tv >= self.v_ego:
+        max_d = 0.0
       else:
-        t = accel_t
-        max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+        a_diff = (self.a_ego - TARGET_ACCEL)
+        accel_t = abs(a_diff / TARGET_JERK)
+        min_accel_v = calculate_velocity(accel_t, TARGET_JERK, self.a_ego, self.v_ego)
 
-        # calculate additional time needed based on target accel
-        t = abs((min_accel_v - tv) / TARGET_ACCEL)
-        max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
+        max_d = 0.0
+        if tv > min_accel_v:
+          # calculate time needed based on target jerk
+          a = 0.5 * TARGET_JERK
+          b = self.a_ego
+          c = self.v_ego - tv
+          t_a = -1 * ((b**2 - 4 * a * c) ** 0.5 + b) / (2 * a)
+          t_b = ((b**2 - 4 * a * c) ** 0.5 - b) / (2 * a)
+          if not isinstance(t_a, complex) and t_a > 0:
+            t = t_a
+          else:
+            t = t_b
+          if isinstance(t, complex):
+            continue
+
+          max_d = max_d + calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+        else:
+          t = accel_t
+          max_d = calculate_distance(t, TARGET_JERK, self.a_ego, self.v_ego)
+
+          # calculate additional time needed based on target accel
+          t = abs((min_accel_v - tv) / TARGET_ACCEL)
+          max_d += calculate_distance(t, 0, TARGET_ACCEL, min_accel_v)
 
       if d < max_d + tv * TARGET_OFFSET:
         valid_velocities.append((float(tv), tlat, tlon))
@@ -229,7 +233,7 @@ class SmartCruiseControlMap:
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
         tv = forward_velocities[i]
-        if tv > self.v_ego:
+        if tv > self.v_ego + CURVE_HOLD_MARGIN or (self.v_cruise > 0 and tv >= self.v_cruise):
           continue
 
         if tlat == self.target_lat and tlon == self.target_lon and tv == self.v_target:
