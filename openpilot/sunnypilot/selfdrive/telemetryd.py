@@ -51,7 +51,6 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import
   _haversine_m,
   load_strict_speed_zones,
   read_strict_zone_state,
-  write_strict_zone_snooze,
 )
 from openpilot.sunnypilot.system.user_defaults import (
   CAMERA_SPEED_LIMIT_DETECTOR_KEY,
@@ -360,7 +359,6 @@ def build_zones_telemetry(lat: float, lon: float, strict_enabled: bool,
   has_gps = not (abs(lat) < 1e-4 and abs(lon) < 1e-4)
   active_name = str(strict_state.get("name", "")) if (strict_state and strict_state.get("active")) else ""
   active_limiting = bool(strict_state.get("limiting", False)) if strict_state else False
-  active_snoozed = bool(strict_state.get("snoozed", False)) if strict_state else False
 
   items: list[tuple[float, dict[str, Any]]] = []
   for z in zones:
@@ -391,7 +389,6 @@ def build_zones_telemetry(lat: float, lon: float, strict_enabled: bool,
   return {
     "enabled": bool(strict_enabled),
     "active_name": active_name,
-    "snoozed": active_snoozed,
     "items": [it for _, it in items[:8]],
     "missing_total": missing_total,
     "missing_signs": missing_recent,
@@ -403,7 +400,7 @@ _TOGGLE_REFRESH_FLAG = threading.Event()
 
 def handle_client_command(raw_text: str, params=None, snapshot_ref: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
                           marks_path: Path = EVENT_MARKS_PATH) -> str | None:
-  """Process incoming JSON commands (nav_maneuver, nav_destination, mark_event, snooze_strict_zone, set_toggle) from subpilot AA."""
+  """Process incoming JSON commands (nav_maneuver, nav_destination, mark_event, set_toggle) from subpilot AA."""
   global _LAST_LOGGED_NAV
   try:
     msg = json.loads(raw_text)
@@ -492,19 +489,6 @@ def handle_client_command(raw_text: str, params=None, snapshot_ref: dict[str, An
         return "nav_destination"
     except (KeyError, TypeError, ValueError):
       pass
-  if msg_type == "snooze_strict_zone":
-    zone_name = str(msg.get("name", "")).strip()[:48]
-    if not zone_name:
-      raw_snap = snapshot_ref() if callable(snapshot_ref) else snapshot_ref
-      if isinstance(raw_snap, dict):
-        zone_name = str(raw_snap.get("zones", {}).get("active_name", "")).strip()[:48]
-    try:
-      duration_s = float(msg.get("duration_s", 300.0) or 300.0)
-    except (TypeError, ValueError):
-      duration_s = 300.0
-    write_strict_zone_snooze(zone_name, duration_s=max(30.0, min(duration_s, 900.0)))
-    cloudlog.info(f"telemetryd: snoozed strict zone {zone_name!r} for {duration_s:.0f}s")
-    return "snooze_strict_zone"
   if msg_type == "set_toggle":
     key = str(msg.get("key", "")).strip()
     val = bool(msg.get("value", False))
@@ -948,7 +932,7 @@ def main() -> None:
         v_target_mph = round(float(lp_sp.vTarget) * CV.MS_TO_MPH, 1) if (lp_sp is not None and lp_sp.vTarget < 90.0) else round(v_cruise_mph, 1)
         speed_limiter = resolve_speed_limiter(long_mode, long_active, es_guard_active, lp_src, lp_sp_src)
         strict_zone = read_strict_zone_state() if strict_zones_pref else None
-        if strict_zone is not None and strict_zone.get("limiting") and not strict_zone.get("snoozed") and long_active and long_mode == "ALPHA":
+        if strict_zone is not None and strict_zone.get("limiting") and long_active and long_mode == "ALPHA":
           speed_limiter = f"Strict {int(round(float(strict_zone.get('max_cruise_mph', 0))))}"
         gps_lat, gps_lon = 0.0, 0.0
         if sm.seen.get(gps_service, False):
@@ -957,11 +941,9 @@ def main() -> None:
             gps_lat = float(gps_msg.latitude)
             gps_lon = float(gps_msg.longitude)
         active_zone_name = str(strict_zone.get("name", "")) if (strict_zone and strict_zone.get("active")) else ""
-        active_snoozed = bool(strict_zone.get("snoozed", False)) if strict_zone else False
         if (
           (t0 - last_zones_t) >= 2.0
           or active_zone_name != zones_payload.get("active_name", "")
-          or active_snoozed != zones_payload.get("snoozed", False)
           or strict_zones_pref != zones_payload.get("enabled", True)
         ):
           last_zones_t = t0

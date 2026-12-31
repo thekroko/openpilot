@@ -206,7 +206,7 @@ class SpeedLimitRenderer(Widget, SpeedLimitAlertRenderer):
 
     strict_enabled = bool(get_subpilot_pref(STRICT_SPEED_ZONES_KEY, True, params=ui_state.params))
     strict_zone = read_strict_zone_state() if strict_enabled else None
-    self.speed_limit_strict_zone = bool(strict_zone and strict_zone.get("active") and not strict_zone.get("snoozed"))
+    self.speed_limit_strict_zone = bool(strict_zone and strict_zone.get("active"))
 
   @staticmethod
   def _draw_text_centered(font, text, size, pos_center, color):

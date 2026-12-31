@@ -69,7 +69,6 @@ def _load_telemetryd():
   sz._haversine_m = lambda a, b, c, d: 0.0
   sz.load_strict_speed_zones = lambda *a, **k: []
   sz.read_strict_zone_state = lambda: None
-  sz.write_strict_zone_snooze = lambda *a, **k: {}
   ud = sys.modules["openpilot.sunnypilot.system.user_defaults"]
   ud.CAMERA_SPEED_LIMIT_DETECTOR_KEY = "CameraSpeedLimitDetector"
   ud.ONROAD_TELEMETRY_HOTSPOT_KEY = "OnroadTelemetryHotspot"
@@ -164,28 +163,17 @@ class TestTelemetryd(unittest.TestCase):
     self.assertAlmostEqual(w_fb, 3.35, places=2)
     self.assertEqual(off_fb, 0.0)
 
-  def test_snooze_and_safe_toggle_commands(self):
+  def test_safe_toggle_commands(self):
     written_prefs = {}
     written_params = {}
-    snoozed_calls = []
 
     class _FakeParams:
       def put_bool(self, k, v):
         written_params[k] = v
 
     orig_set = td.set_subpilot_pref
-    orig_snz = td.write_strict_zone_snooze
     try:
       td.set_subpilot_pref = lambda k, v, params=None: written_prefs.__setitem__(k, v)
-      td.write_strict_zone_snooze = lambda name, duration_s=300.0: snoozed_calls.append((name, duration_s))
-
-      res_s = td.handle_client_command(
-        json.dumps({"type": "snooze_strict_zone", "duration_s": "bad_value"}),
-        snapshot_ref={"zones": {"active_name": "Zone A"}},
-      )
-      self.assertEqual(res_s, "snooze_strict_zone")
-      self.assertEqual(snoozed_calls[0], ("Zone A", 300.0))
-
       fp = _FakeParams()
       self.assertEqual(td.handle_client_command(json.dumps({"type": "set_toggle", "key": "strict_zones", "value": False}), params=fp), "set_toggle:strict_zones")
       self.assertEqual(td.handle_client_command(json.dumps({"type": "set_toggle", "key": "scc_map", "value": True}), params=fp), "set_toggle:scc_map")
@@ -194,7 +182,6 @@ class TestTelemetryd(unittest.TestCase):
       self.assertEqual(written_params.get("SmartCruiseControlMap"), True)
     finally:
       td.set_subpilot_pref = orig_set
-      td.write_strict_zone_snooze = orig_snz
 
   def test_hub_http_snapshot_and_websocket(self):
     received: list[str] = []

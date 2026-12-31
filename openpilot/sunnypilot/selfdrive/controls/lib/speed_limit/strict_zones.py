@@ -47,11 +47,6 @@ STRICT_ZONE_SHM_PATH = (
   if os.name != "nt"
   else Path.home() / ".comma" / "subpilot_strict_zone.json"
 )
-STRICT_ZONE_SNOOZE_SHM_PATH = (
-  Path("/dev/shm/subpilot_strict_zone_snooze.json")
-  if os.name != "nt"
-  else Path.home() / ".comma" / "subpilot_strict_zone_snooze.json"
-)
 
 STRICT_ZONE_EXIT_HYSTERESIS_M = 30.0
 STRICT_ZONE_LIMIT_DROPOUT_HOLD_S = 3.0
@@ -61,7 +56,6 @@ STRICT_ZONE_MAX_LOOKAHEAD_M = 450.0
 STRICT_ZONE_LOOKAHEAD_PROJ_PAD_M = 30.0
 STRICT_ZONE_LOOKAHEAD_HYSTERESIS_M = 40.0
 STRICT_ZONE_LOOKAHEAD_HANDOFF_HOLD_S = 1.5
-STRICT_ZONE_SNOOZE_DURATION_S = 300.0
 STRICT_ZONE_RELEASE_ACCEL_MPS2 = 1.5
 STRICT_ZONE_SHM_FRESH_S = 3.0
 STRICT_ZONE_SHM_REFRESH_S = 0.5
@@ -75,10 +69,6 @@ _SHM_CACHE: dict[str, Any] | None = None
 _SHM_MTIME: float | None = None
 _SHM_LAST_CHECK: float = 0.0
 _SHM_CHECK_INTERVAL_S = 0.2
-
-_SNOOZE_CACHE: dict[str, Any] | None = None
-_SNOOZE_MTIME: float | None = None
-_SNOOZE_LAST_CHECK: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -266,75 +256,6 @@ def read_strict_zone_state(max_age_s: float = STRICT_ZONE_SHM_FRESH_S,
   return data
 
 
-def write_strict_zone_snooze(zone_name: str, duration_s: float = STRICT_ZONE_SNOOZE_DURATION_S,
-                             path: Path = STRICT_ZONE_SNOOZE_SHM_PATH) -> dict[str, Any]:
-  global _SNOOZE_CACHE, _SNOOZE_MTIME, _SNOOZE_LAST_CHECK
-  now = time.monotonic()
-  payload = {
-    "name": str(zone_name).strip()[:48],
-    "created_mono": now,
-    "expires_mono": now + max(10.0, float(duration_s)),
-  }
-  try:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, path)
-    if path == STRICT_ZONE_SNOOZE_SHM_PATH:
-      _SNOOZE_CACHE = payload
-      _SNOOZE_MTIME = path.stat().st_mtime
-      _SNOOZE_LAST_CHECK = now
-  except OSError:
-    pass
-  return payload
-
-
-def clear_strict_zone_snooze(path: Path = STRICT_ZONE_SNOOZE_SHM_PATH) -> None:
-  global _SNOOZE_CACHE, _SNOOZE_MTIME
-  try:
-    path.unlink(missing_ok=True)
-  except OSError:
-    pass
-  if path == STRICT_ZONE_SNOOZE_SHM_PATH:
-    _SNOOZE_CACHE = None
-    _SNOOZE_MTIME = None
-
-
-def read_strict_zone_snooze(path: Path = STRICT_ZONE_SNOOZE_SHM_PATH, force: bool = False) -> dict[str, Any] | None:
-  global _SNOOZE_CACHE, _SNOOZE_MTIME, _SNOOZE_LAST_CHECK
-  now = time.monotonic()
-  use_cache = (path == STRICT_ZONE_SNOOZE_SHM_PATH)
-  if use_cache and not force and (now - _SNOOZE_LAST_CHECK) < _SHM_CHECK_INTERVAL_S:
-    data = _SNOOZE_CACHE
-  else:
-    if use_cache:
-      _SNOOZE_LAST_CHECK = now
-    try:
-      st = path.stat()
-    except OSError:
-      if use_cache:
-        _SNOOZE_CACHE = None
-        _SNOOZE_MTIME = None
-      return None
-    if not use_cache or force or _SNOOZE_MTIME != st.st_mtime:
-      try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-        data = parsed if isinstance(parsed, dict) else None
-      except Exception:
-        data = None
-      if use_cache:
-        _SNOOZE_CACHE = data
-        _SNOOZE_MTIME = st.st_mtime
-    else:
-      data = _SNOOZE_CACHE
-  if not data:
-    return None
-  if float(data.get("expires_mono", 0.0)) <= now:
-    clear_strict_zone_snooze(path)
-    return None
-  return data
-
-
 def match_strict_speed_zone(lat: float, lon: float, speed_limit_ms: float,
                             zones: list[StrictSpeedZone],
                             active_zone_name: str | None = None) -> tuple[StrictSpeedZone | None, float]:
@@ -370,15 +291,12 @@ class StrictSpeedZoneController:
 
   def __init__(self, dt: float = 0.05,
                config_path: Path = STRICT_ZONES_CONFIG_PATH,
-               shm_path: Path = STRICT_ZONE_SHM_PATH,
-               snooze_path: Path = STRICT_ZONE_SNOOZE_SHM_PATH):
+               shm_path: Path = STRICT_ZONE_SHM_PATH):
     self.dt = dt
     self.config_path = config_path
     self.shm_path = shm_path
-    self.snooze_path = snooze_path
     self.zone_active = False
     self.limiting = False
-    self.snoozed = False
     self.active_zone: StrictSpeedZone | None = None
     self.active_cap_mph = 0.0
     self.v_target = 0.0
@@ -386,13 +304,12 @@ class StrictSpeedZoneController:
     self._last_v_target: float | None = None
     self._dropout_s = 0.0
     self._via_lookahead = False
-    self._last_shm_sig: tuple[bool, bool, bool, str, float] | None = None
+    self._last_shm_sig: tuple[bool, bool, str, float] | None = None
     self._last_shm_t = 0.0
 
   def reset(self) -> None:
     self.zone_active = False
     self.limiting = False
-    self.snoozed = False
     self.active_zone = None
     self.active_cap_mph = 0.0
     self.v_target = 0.0
@@ -411,12 +328,11 @@ class StrictSpeedZoneController:
         self._last_shm_t = now
       return
 
-    sig = (self.zone_active, self.limiting, self.snoozed, self.active_zone.name, round(self.active_cap_mph, 1))
+    sig = (self.zone_active, self.limiting, self.active_zone.name, round(self.active_cap_mph, 1))
     if sig != self._last_shm_sig or (now - self._last_shm_t) >= STRICT_ZONE_SHM_REFRESH_S:
       write_strict_zone_state({
         "active": True,
         "limiting": bool(self.limiting),
-        "snoozed": bool(self.snoozed),
         "name": self.active_zone.name,
         "max_cruise_mph": round(self.active_cap_mph, 1),
         "max_cruise_ms": float(self.active_cap_mph * CV.MPH_TO_MS),
@@ -490,19 +406,6 @@ class StrictSpeedZoneController:
         self._dropout_s = 0.0
         self._via_lookahead = False
 
-    # Check 1-tap driver snooze for the currently matched zone (auto-clears after leaving the zone)
-    snooze = read_strict_zone_snooze(path=self.snooze_path)
-    if snooze is not None:
-      sn_name = str(snooze.get("name", ""))
-      if self.zone_active and self.active_zone is not None and (not sn_name or sn_name == self.active_zone.name):
-        self.snoozed = True
-      else:
-        self.snoozed = False
-        if sn_name and (time.monotonic() - float(snooze.get("created_mono", 0.0))) >= 2.0:
-          clear_strict_zone_snooze(self.snooze_path)
-    else:
-      self.snoozed = False
-
     # If longitudinal control is not active or driver is overriding with gas, keep zone_active (red border)
     # but do not fight the driver or cap v_target.
     if not long_enabled or long_override:
@@ -513,7 +416,7 @@ class StrictSpeedZoneController:
       self._publish_shm()
       return False, v_current_target, 0.0
 
-    if self.zone_active and not self.snoozed and self.active_cap_mph > 0.0:
+    if self.zone_active and self.active_cap_mph > 0.0:
       v_cap = self.active_cap_mph * CV.MPH_TO_MS
       if v_cap < v_current_target - 0.05:
         prev = self._last_v_target if self._last_v_target is not None else min(v_ego, v_current_target)

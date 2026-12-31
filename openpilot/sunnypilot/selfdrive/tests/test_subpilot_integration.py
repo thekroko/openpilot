@@ -458,8 +458,7 @@ class TestSubpilotIntegration(unittest.TestCase):
 
     with tempfile.TemporaryDirectory() as tmp:
       shm_path = Path(tmp) / "strict_zone.json"
-      snooze_path = Path(tmp) / "strict_zone_snooze.json"
-      ctrl = StrictSpeedZoneController(dt=0.05, shm_path=shm_path, snooze_path=snooze_path)
+      ctrl = StrictSpeedZoneController(dt=0.05, shm_path=shm_path)
       v_cruise = 50.0 * CV.MPH_TO_MS
       v_ego = 45.0 * CV.MPH_TO_MS
 
@@ -566,22 +565,6 @@ class TestSubpilotIntegration(unittest.TestCase):
       self.assertFalse(ctrl.zone_active)
       self.assertFalse(lim_away)
       self.assertAlmostEqual(vt_away, v_cruise, places=2)
-
-      # Verify 1-tap snooze releases active zone cap smoothly and publishes snoozed=True in SHM
-      from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import write_strict_zone_snooze
-      ctrl.reset()
-      for _ in range(40):
-        ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
-      self.assertTrue(ctrl.limiting)
-      write_strict_zone_snooze("zone_a", duration_s=120.0, path=snooze_path)
-      for _ in range(250):
-        lim_sn, vt_sn, _ = ctrl.update(True, True, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)
-      self.assertTrue(ctrl.snoozed)
-      self.assertFalse(lim_sn)
-      self.assertAlmostEqual(vt_sn, v_cruise, places=2)
-      shm_sn = read_strict_zone_state(path=shm_path, force=True)
-      self.assertIsNotNone(shm_sn)
-      self.assertTrue(shm_sn["snoozed"])
 
       # Verify MADS-only (enabled=True, longActive=False) does NOT limit speed while keeping red border active
       lim_mads, vt_mads, _ = ctrl.update(True, False, False, 40.0 * CV.MPH_TO_MS, v_cruise, 10.001, 20.001, 25.0 * CV.MPH_TO_MS, zones=zones)

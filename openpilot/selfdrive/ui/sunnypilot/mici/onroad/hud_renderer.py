@@ -159,7 +159,7 @@ class HudRendererSP(HudRenderer):
     cam_limit = read_camera_speed_limit() if cam_detector_enabled else None
     strict_zone_enabled = bool(get_subpilot_pref(STRICT_SPEED_ZONES_KEY, True, params=ui_state.params))
     strict_zone = read_strict_zone_state() if strict_zone_enabled else None
-    self._speed_limit_strict_zone = bool(strict_zone and strict_zone.get("active") and not strict_zone.get("snoozed"))
+    self._speed_limit_strict_zone = bool(strict_zone and strict_zone.get("active"))
     self._strict_zone_max_speed = (
       float(strict_zone.get("max_cruise_ms", 0.0)) * speed_conv
       if self._speed_limit_strict_zone
@@ -263,7 +263,7 @@ class HudRendererSP(HudRenderer):
       cs = ui_state.sm["carState"]
       resolver = plan.speedLimit.resolver
       assist = plan.speedLimit.assist
-      strict_limit_ms = float(strict_zone["max_cruise_ms"]) if (strict_zone and strict_zone.get("limiting") and not strict_zone.get("snoozed")) else None
+      strict_limit_ms = float(strict_zone["max_cruise_ms"]) if (strict_zone and strict_zone.get("limiting")) else None
       eff_limit_ms = float(resolver.speedLimitFinalLast) if assist.active else strict_limit_ms
       self._slowdown.update(
         rl.get_time(),
