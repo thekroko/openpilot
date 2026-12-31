@@ -871,6 +871,11 @@ class TestSubpilotIntegration(unittest.TestCase):
       sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=lon_at(65.0))
       scc.update(sm, True, False, 7.2, 0.0, 20.0)
       self.assertFalse(scc.is_active)
+      # 4) Inactive approach below curve speed (v_ego=20.6 < tv=21.6 within 1.5 m/s): must NOT falsely activate
+      sm.__getitem__.return_value = SimpleNamespace(latitude=0.0, longitude=lon_at(65.0))
+      scc.update(sm, True, False, 20.6, 0.0, 29.0)
+      scc.update(sm, True, False, 20.6, 0.0, 29.0)
+      self.assertFalse(scc.is_active)
     finally:
       if prev_map_tv is None:
         scc.mem_params.remove("MapTargetVelocities")

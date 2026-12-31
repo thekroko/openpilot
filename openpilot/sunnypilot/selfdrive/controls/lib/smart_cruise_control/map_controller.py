@@ -172,13 +172,14 @@ class SmartCruiseControlMap:
     forward_distances = distances[min_idx:]
 
     # find velocities that we are within the distance we need to adjust for
+    hold_margin = CURVE_HOLD_MARGIN if self.is_active else 0.0
     valid_velocities = []
     for i in range(len(forward_points)):
       target_velocity = forward_points[i]
       tlat = target_velocity["latitude"]
       tlon = target_velocity["longitude"]
       tv = forward_velocities[i]
-      if tv > self.v_ego + CURVE_HOLD_MARGIN or (self.v_cruise > 0 and tv >= self.v_cruise):
+      if tv > self.v_ego + hold_margin or (self.v_cruise > 0 and tv >= self.v_cruise):
         continue
 
       d = forward_distances[i]
@@ -233,7 +234,7 @@ class SmartCruiseControlMap:
         tlat = target_velocity["latitude"]
         tlon = target_velocity["longitude"]
         tv = forward_velocities[i]
-        if tv > self.v_ego + CURVE_HOLD_MARGIN or (self.v_cruise > 0 and tv >= self.v_cruise):
+        if tv > self.v_ego + hold_margin or (self.v_cruise > 0 and tv >= self.v_cruise):
           continue
 
         if tlat == self.target_lat and tlon == self.target_lon and tv == self.v_target:
