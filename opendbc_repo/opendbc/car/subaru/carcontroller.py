@@ -31,7 +31,7 @@ LEAD_HOLD_FRAMES = int(1.0 / DT_CTRL)  # 1.0 s dash-only OFF-hold to prevent clu
 
 # Alpha Longitudinal EyeSight ACC stereo lead-braking guard thresholds (2020 Ascent Brake_Pressure units)
 EYESIGHT_GUARD_ENTRY_BRAKE = 450    # ~-2.1 m/s^2 drastic stereo lead braking when openpilot is NOT braking for the lead
-EYESIGHT_GUARD_TRACKED_BRAKE = 650  # higher bar when openpilot already sees & is actively braking for the lead
+EYESIGHT_GUARD_TRACKED_BRAKE = 700  # higher bar when openpilot already sees & is actively braking for the lead
 EYESIGHT_GUARD_EXIT_BRAKE = 180     # hysteresis floor to prevent chatter
 EYESIGHT_GUARD_RATE_UP = 120        # max Brake_Pressure increase per 20 Hz tick (~0.2 s smooth entry ramp)
 EYESIGHT_GUARD_LEAD_DECAY = 0.25    # m/s^2 per second decay of recent openpilot lead-braking memory
@@ -62,6 +62,7 @@ class CarController(CarControllerBase, SnGCarController):
     self._recent_lead_brake_a = 0.0
     self._op_lead_seen_frames = 0
     self._es_guard_lead_lost_frames = 0
+    self._es_guard_gas_override = False
     self._live_long_mode = LiveLongMode.ALPHA
     self._live_long_mode_initialized = False
     self._live_long_mode_override: LiveLongMode | None = None
@@ -233,13 +234,22 @@ class CarController(CarControllerBase, SnGCarController):
             and (self.CP_SP.flags & SubaruFlagsSP.EYESIGHT_BRAKE_GUARD)
             and es_brake_fresh
             and CS.es_distance_seen
-            and CC.longActive):
+            and (CC.enabled or CC.longActive)):
         es_activated = bool(CS.es_brake_msg.get("Cruise_Activated", 0))
         es_brake_active = bool(CS.es_brake_msg.get("Cruise_Brake_Active", 0))
         es_car_follow = bool(CS.es_distance_msg.get("Car_Follow", 0))
         es_bp = int(CS.es_brake_msg.get("Brake_Pressure", 0))
         op_lead_visible = bool(hud_control.leadVisible)
         blinker_on = bool(getattr(CS.out, "leftBlinker", False)) or bool(getattr(CS.out, "rightBlinker", False))
+        gas_pressed = bool(getattr(CS.out, "gasPressed", False))
+
+        # Preserve lead-departure grace across brief gas-pedal overrides (longActive=False while enabled=True),
+        # and latch gas override until the current EyeSight brake event clears below EXIT_BP so lifting off the gas
+        # after overriding a phantom spike cannot immediately re-slam the brakes.
+        if not es_brake_active or es_bp < EYESIGHT_GUARD_EXIT_BRAKE:
+          self._es_guard_gas_override = False
+        elif gas_pressed:
+          self._es_guard_gas_override = True
 
         # Suppress phantom EyeSight braking when a tracked lead just exited the lane (3.0 s grace period —
         # immune to single-frame leadVisible flickers) or openpilot is already releasing brake pressure behind a
@@ -250,7 +260,7 @@ class CarController(CarControllerBase, SnGCarController):
             self._es_guard_lead_lost_frames = 0
           elif self._es_guard_lead_lost_frames > 0:
             self._es_guard_lead_lost_frames -= 1
-          if actuators.accel < self._recent_lead_brake_a:
+          if CC.longActive and actuators.accel < self._recent_lead_brake_a:
             self._recent_lead_brake_a = float(actuators.accel)
           else:
             self._recent_lead_brake_a = min(0.0, self._recent_lead_brake_a + EYESIGHT_GUARD_LEAD_DECAY * DT_CTRL)
@@ -262,38 +272,43 @@ class CarController(CarControllerBase, SnGCarController):
             self._es_guard_lead_lost_frames -= 1
           self._recent_lead_brake_a = min(0.0, self._recent_lead_brake_a + EYESIGHT_GUARD_LEAD_DECAY * DT_CTRL)
 
-        lead_recently_lost = self._es_guard_lead_lost_frames > 0
-        lead_releasing = (
-          self._recent_lead_brake_a <= -0.60
-          and float(actuators.accel) >= self._recent_lead_brake_a + 0.20
-        )
-        op_braking_tracked = op_lead_visible and float(actuators.accel) <= -0.50
-        entry_bp = EYESIGHT_GUARD_TRACKED_BRAKE if op_braking_tracked else EYESIGHT_GUARD_ENTRY_BRAKE
+        if CC.longActive:
+          lead_recently_lost = self._es_guard_lead_lost_frames > 0
+          lead_releasing = (
+            self._recent_lead_brake_a <= -0.60
+            and float(actuators.accel) >= self._recent_lead_brake_a + 0.20
+          )
+          op_braking_tracked = op_lead_visible and float(actuators.accel) <= -0.50
+          entry_bp = EYESIGHT_GUARD_TRACKED_BRAKE if op_braking_tracked else EYESIGHT_GUARD_ENTRY_BRAKE
 
-        was_latched = self._es_brake_guard_latched
-        if es_activated and es_brake_active and es_car_follow and not blinker_on and not lead_recently_lost and not lead_releasing:
-          if es_bp >= entry_bp:
-            self._es_brake_guard_latched = True
-          elif es_bp < EYESIGHT_GUARD_EXIT_BRAKE:
+          was_latched = self._es_brake_guard_latched
+          if (es_activated and es_brake_active and es_car_follow and not blinker_on
+              and not lead_recently_lost and not lead_releasing and not self._es_guard_gas_override):
+            if es_bp >= entry_bp:
+              self._es_brake_guard_latched = True
+            elif es_bp < EYESIGHT_GUARD_EXIT_BRAKE:
+              self._es_brake_guard_latched = False
+          else:
             self._es_brake_guard_latched = False
+
+          if self._es_brake_guard_latched:
+            target_bp = int(np.clip(es_bp, CarControllerParams.BRAKE_MIN, CarControllerParams.ASCENT_BRAKE_MAX))
+            if not was_latched:
+              self._es_brake_guard_bp = cruise_brake
+            if self.frame % 5 == 0:
+              if target_bp > self._es_brake_guard_bp:
+                self._es_brake_guard_bp = min(target_bp, self._es_brake_guard_bp + EYESIGHT_GUARD_RATE_UP)
+              else:
+                self._es_brake_guard_bp = target_bp
+            if self._es_brake_guard_bp > cruise_brake:
+              cruise_brake = self._es_brake_guard_bp
+              cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
+              cruise_rpm = CarControllerParams.RPM_INACTIVE
+              es_guard_applied = True
+          else:
+            self._es_brake_guard_bp = 0
         else:
           self._es_brake_guard_latched = False
-
-        if self._es_brake_guard_latched:
-          target_bp = int(np.clip(es_bp, CarControllerParams.BRAKE_MIN, CarControllerParams.ASCENT_BRAKE_MAX))
-          if not was_latched:
-            self._es_brake_guard_bp = cruise_brake
-          if self.frame % 5 == 0:
-            if target_bp > self._es_brake_guard_bp:
-              self._es_brake_guard_bp = min(target_bp, self._es_brake_guard_bp + EYESIGHT_GUARD_RATE_UP)
-            else:
-              self._es_brake_guard_bp = target_bp
-          if self._es_brake_guard_bp > cruise_brake:
-            cruise_brake = self._es_brake_guard_bp
-            cruise_throttle = CarControllerParams.THROTTLE_ENGINE_BRAKE
-            cruise_rpm = CarControllerParams.RPM_INACTIVE
-            es_guard_applied = True
-        else:
           self._es_brake_guard_bp = 0
       else:
         self._es_brake_guard_latched = False
@@ -301,6 +316,7 @@ class CarController(CarControllerBase, SnGCarController):
         self._recent_lead_brake_a = 0.0
         self._op_lead_seen_frames = 0
         self._es_guard_lead_lost_frames = 0
+        self._es_guard_gas_override = False
 
       lights_thresh = CarControllerParams.BRAKE_LIGHTS_OFF if self.brake_lights else CarControllerParams.BRAKE_LIGHTS_ON
       self.brake_lights = (cruise_brake >= lights_thresh) if (effective_alpha and CC.longActive) else False

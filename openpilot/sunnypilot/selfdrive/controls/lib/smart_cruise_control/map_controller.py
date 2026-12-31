@@ -35,9 +35,12 @@ def smooth_map_velocities(target_velocities: list[dict], scale: float = MAP_CURV
   """3-point median filter + scale on MapTargetVelocities to reject single-vertex OSM polyline kinks."""
   n = len(target_velocities)
   raw = [float(p["velocity"]) for p in target_velocities]
-  if n < 3:
-    return [v * scale for v in raw]
-  smoothed = [raw[0] * scale]
+  if n == 0:
+    return []
+  if n == 1:
+    return [raw[0] * scale]
+  # Reject a lone dip shifted to index 0 (already passing/exiting) when mapd drops prior points
+  smoothed = [max(raw[0], raw[1]) * scale]
   for i in range(1, n - 1):
     a, b, c = raw[i - 1], raw[i], raw[i + 1]
     med = a + b + c - min(a, b, c) - max(a, b, c)

@@ -804,14 +804,18 @@ class TestSubpilotIntegration(unittest.TestCase):
       smooth_map_velocities,
     )
     self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.20, places=2)
-    # Single kinky OSM vertex (14 m/s between 22 m/s neighbors) is rejected by 3-point median
+    # Single kinky OSM vertex (14 m/s between 22 m/s neighbors) is rejected even after shifting to index 0
     pts_kink = [{"velocity": v} for v in (22.0, 22.0, 14.0, 22.0, 22.0)]
     sm_kink = smooth_map_velocities(pts_kink, scale=1.20)
     self.assertAlmostEqual(min(sm_kink), 22.0 * 1.20, places=2)
+    sm_kink_front = smooth_map_velocities([{"velocity": v} for v in (14.0, 22.0, 22.0)], scale=1.20)
+    self.assertAlmostEqual(min(sm_kink_front), 22.0 * 1.20, places=2)
     # Genuine multi-point curve (3 consecutive 15 m/s vertices) is preserved verbatim (scaled)
     pts_curve = [{"velocity": v} for v in (22.0, 15.0, 15.0, 15.0, 22.0)]
     sm_curve = smooth_map_velocities(pts_curve, scale=1.20)
     self.assertAlmostEqual(min(sm_curve), 15.0 * 1.20, places=2)
+    # 1-element list stays intact
+    self.assertAlmostEqual(smooth_map_velocities([{"velocity": 20.0}], scale=1.20)[0], 24.0, places=2)
 
 
 if __name__ == "__main__":

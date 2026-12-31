@@ -714,11 +714,32 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
     self.assertEqual(act.speed, 0.0)
 
-    # Tracked lead while openpilot is already actively braking (-1.3 m/s^2): moderate EyeSight 531 ignored, extreme 700 fires
+    # Tracked lead while openpilot is already actively braking (-1.3 m/s^2): EyeSight 651 ignored, extreme 700 fires
     ctrl_brk = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
-    act, vl = _run(ctrl_brk, accel=-1.3, es_bp=531, car_follow=1, lead_visible=True)
+    act, vl = _run(ctrl_brk, accel=-1.3, es_bp=651, car_follow=1, lead_visible=True)
     self.assertEqual(act.speed, 0.0)
     act, vl = _run(ctrl_brk, accel=-1.3, es_bp=700, car_follow=1, lead_visible=True)
+    self.assertEqual(act.speed, 1.0)
+
+    # Brief gas-pedal override during phantom EyeSight brake must NOT wipe grace or re-slam on lift-off
+    ctrl_gas = CarController(DBC[CAR.SUBARU_ASCENT], cp, cp_sp)
+    for _ in range(35):
+      _run(ctrl_gas, accel=-0.2, es_bp=250, car_follow=1, lead_visible=True)
+    cs_gas = _make_cs(v_ego=20.0)
+    cs_gas.out.gasPressed = True
+    cs_gas.es_distance_msg["Car_Follow"] = 1
+    cs_gas.es_brake_msg.update({"Cruise_Activated": 1, "Cruise_Brake_Active": 1, "Brake_Pressure": 697})
+    cc_gas = _make_cc(long_active=False, accel=0.0, lead_visible=False)
+    cc_gas.enabled = True
+    ctrl_gas.frame = 0
+    ctrl_gas.update(cc_gas, SimpleNamespace(), cs_gas, 0)
+    act, vl = _run(ctrl_gas, accel=0.0, es_bp=697, car_follow=1, lead_visible=False)
+    self.assertEqual(vl["ES_Brake"]["Brake_Pressure"], 0)
+    self.assertEqual(act.speed, 0.0)
+    # Once EyeSight brake clears below EXIT_BP and grace expires, future unseen emergencies fire normally
+    for _ in range(305):
+      _run(ctrl_gas, accel=0.0, es_bp=0, car_follow=0, es_cba=0, lead_visible=False)
+    act, vl = _run(ctrl_gas, accel=0.0, es_bp=560, car_follow=1, lead_visible=False)
     self.assertEqual(act.speed, 1.0)
 
   def test_stale_bus2_blocks_alpha_long_tx_and_aeb_guard(self):
