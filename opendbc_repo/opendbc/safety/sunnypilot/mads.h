@@ -78,6 +78,14 @@ inline void m_update_control_state(void) {
     safety.heartbeat_engaged_mads_mismatches = 0U;
   }
 
+  // Re-arm lateral if it was only cleared by a MADS heartbeat mismatch while ACC is engaged
+  if (safety.m_mads_state.op_controls_allowed.current && safety.heartbeat_engaged_mads &&
+      (safety.m_mads_state.current_disengage.active_reason == MADS_DISENGAGE_REASON_HEARTBEAT_ENGAGED_MISMATCH) &&
+      (safety.m_mads_state.current_disengage.pending_reasons == MADS_DISENGAGE_REASON_HEARTBEAT_ENGAGED_MISMATCH)) {
+    safety.m_mads_state.controls_requested_lateral = true;
+    safety.heartbeat_engaged_mads_mismatches = 0U;
+  }
+
   // Primary control blockers - these prevent any further control processing
   if (safety.m_mads_state.acc_main.transition == MADS_EDGE_FALLING) {
     mads_exit_controls(MADS_DISENGAGE_REASON_ACC_MAIN_OFF);

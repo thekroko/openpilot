@@ -461,6 +461,79 @@ class MadsSafetyTestBase(unittest.TestCase):
     self.assertTrue(self.safety.get_controls_allowed_lateral(),
                     "Counter should have reset; 2 mismatches after a request should not disengage")
 
+  def test_heartbeat_mismatch_rearms_while_controls_allowed(self):
+    """Re-enabling MADS heartbeat while ACC is already engaged re-arms lateral without a CAN edge."""
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_controls_allowed(True)
+    self.safety.set_heartbeat_engaged_mads(False)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    for _ in range(3):
+      self.safety.mads_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    # While MADS heartbeat remains false, lateral must stay disallowed
+    self._rx(self._speed_msg(0))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    # When MADS heartbeat returns while controls_allowed is still true, lateral re-arms
+    self.safety.set_heartbeat_engaged_mads(True)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    # Mismatch counter should have reset, so 2 missed heartbeats must not disengage
+    self.safety.set_heartbeat_engaged_mads(False)
+    for _ in range(2):
+      self.safety.mads_heartbeat_check()
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    # Re-arm and verify lateral survives ACC disengagement
+    self.safety.mads_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+    self.safety.set_heartbeat_engaged_mads(True)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+    self.safety.set_controls_allowed(False)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+  def test_heartbeat_mismatch_does_not_rearm_without_controls_allowed(self):
+    """MADS heartbeat alone must not re-arm lateral when controls_allowed is false."""
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_controls_allowed(False)
+    self.safety.set_controls_allowed_lateral(True)
+    self.safety.set_heartbeat_engaged_mads(False)
+
+    for _ in range(3):
+      self.safety.mads_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    self.safety.set_heartbeat_engaged_mads(True)
+    self._rx(self._speed_msg(0))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+  def test_heartbeat_mismatch_does_not_rearm_with_other_pending_reason(self):
+    """Heartbeat re-arm must stay blocked if another disengage reason is pending."""
+    self.safety.set_mads_params(True, False, False)
+    self.safety.set_acc_main_on(True)
+    self.safety.set_controls_allowed(True)
+    self.safety.set_heartbeat_engaged_mads(False)
+    self._rx(self._speed_msg(0))
+    self.assertTrue(self.safety.get_controls_allowed_lateral())
+
+    for _ in range(3):
+      self.safety.mads_heartbeat_check()
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
+    # Add ACC_MAIN_OFF to pending_reasons while active_reason stays HEARTBEAT_ENGAGED_MISMATCH
+    self.safety.set_acc_main_on(False)
+    self._rx(self._speed_msg(0))
+
+    self.safety.set_heartbeat_engaged_mads(True)
+    self._rx(self._speed_msg(0))
+    self.assertFalse(self.safety.get_controls_allowed_lateral())
+
   def test_mads_button_not_engaged_without_press(self):
     """Test that MADS button in idle state does not engage lateral control"""
     try:

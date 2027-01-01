@@ -96,6 +96,7 @@ Preserving live factory EyeSight AEB while openpilot controls throttle and braki
   3. **2.0 s MADS mismatch timeout (`mads.py`):** `mads.py` waited `lateral_mismatch_counter >= 200` (**2.0 seconds**) before pausing lateral output — over 7× longer than Subaru's ~270 ms EPS watchdog!
 - **Fixes:**
   - `opendbc_repo/opendbc/safety/modes/subaru.h` (`L113–L116`, commit `d6dba71`): Explicitly set `safety.mads_button_press = (lkas_hud >= 1) ? MADS_BUTTON_PRESSED : MADS_BUTTON_NOT_PRESSED`.
+  - `opendbc_repo/opendbc/safety/sunnypilot/mads.h` (`m_update_control_state`): Re-arm `controls_requested_lateral` (and reset `heartbeat_engaged_mads_mismatches`) when `heartbeat_engaged_mads` returns while `op_controls_allowed.current` is already `true` and the sole pending/active disengage reason is `MADS_DISENGAGE_REASON_HEARTBEAT_ENGAGED_MISMATCH`.
   - `openpilot/sunnypilot/mads/mads.py` (`L202`, commits `a252d62`, `2918f22`, `99745ef`): Reduced `lateral_mismatch_counter` threshold from `200` to **`18` (180 ms at 100 Hz)** — safely above the 10 Hz `pandaStates` polling period (100 ms) so normal transitions don't false-trip, yet safely below the ~270 ms Subaru EPS permanent fault timeout. Kept without an `else:` reset so flapping mismatches still trip.
 
 ### 2.2 ICBM & Hybrid Stop-Sign Notes *(Archived)*
