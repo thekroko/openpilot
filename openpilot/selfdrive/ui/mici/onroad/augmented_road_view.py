@@ -20,6 +20,11 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
+from openpilot.sunnypilot.selfdrive.event_marker import (
+  CenterDoubleTapDetector,
+  SCREEN_MARK_BACKDATE_S,
+  record_marked_event_async,
+)
 from enum import IntEnum
 
 if gui_app.sunnypilot_ui():
@@ -176,6 +181,7 @@ class AugmentedRoadView(CameraView):
     self._cached_matrix: np.ndarray | None = None
     self._content_rect = rl.Rectangle()
     self._last_click_time = 0.0
+    self._center_double_tap = CenterDoubleTapDetector()
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
@@ -206,6 +212,13 @@ class AugmentedRoadView(CameraView):
   def _update_state(self):
     super()._update_state()
 
+    if self._center_double_tap.poll_expired_single_tap(
+      rl.get_time(),
+      active=bool(ui_state.started and not self._bookmark_icon.interacting() and self._touch_valid()),
+    ):
+      if self._click_callback:
+        self._click_callback()
+
     # update offroad label
     if ui_state.panda_type == log.PandaState.PandaType.unknown:
       self._offroad_label.set_text("openpilot starting")
@@ -224,6 +237,28 @@ class AugmentedRoadView(CameraView):
     # Don't trigger click callback if bookmark was triggered or live longitudinal pill consumed tap
     if not self._bookmark_icon.interacting():
       if hasattr(self._hud_renderer, "handle_live_long_tap") and self._hud_renderer.handle_live_long_tap(mouse_pos):
+        self._center_double_tap.cancel_pending()
+        return
+      tap_action = self._center_double_tap.on_tap(
+        mouse_pos.x,
+        mouse_pos.y,
+        self._content_rect.x,
+        self._content_rect.y,
+        self._content_rect.width,
+        self._content_rect.height,
+        rl.get_time(),
+        onroad=bool(ui_state.started),
+      )
+      if tap_action == "double_tap":
+        record_marked_event_async(
+          source="screen",
+          note="screen_double_tap",
+          backdate_s=SCREEN_MARK_BACKDATE_S,
+          params=ui_state.params,
+          sm=ui_state.sm,
+        )
+        return
+      if tap_action in ("pending", "consumed"):
         return
       super()._handle_mouse_release(mouse_pos)
 

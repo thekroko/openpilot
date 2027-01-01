@@ -30,6 +30,11 @@ from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
 from openpilot.sunnypilot import get_sanitize_int_param
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
+from openpilot.sunnypilot.selfdrive.event_marker import (
+  CruiseComboDetector,
+  WHEEL_MARK_BACKDATE_S,
+  record_marked_event_async,
+)
 from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 
@@ -133,6 +138,7 @@ class SelfdriveD:
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
+    self.event_mark_combo = CruiseComboDetector()
     self.last_functional_fan_frame = 0
     self.events_prev = []
     self.logged_comm_issue = None
@@ -535,6 +541,16 @@ class SelfdriveD:
       elif self._personality_toast_pending:
         self._personality_toast_pending = False
         self.events.add(EventName.personalityChanged)
+
+    if self.event_mark_combo.update(CS.buttonEvents, time.monotonic()):
+      record_marked_event_async(
+        source="wheel",
+        note="cruise_up_down_combo",
+        backdate_s=WHEEL_MARK_BACKDATE_S,
+        params=self.params,
+        sm=self.sm,
+        cs=CS,
+      )
 
     self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
 

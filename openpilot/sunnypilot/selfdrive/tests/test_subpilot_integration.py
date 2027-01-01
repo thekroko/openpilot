@@ -445,6 +445,96 @@ class TestSubpilotIntegration(unittest.TestCase):
       self.assertEqual(rec["speed_limit"], 45)
       self.assertEqual(rec["sl_src"], "camera")
       self.assertAlmostEqual(rec["v_mph"], 48.5, places=1)
+      self.assertAlmostEqual(rec["backdate_s"], 1.5, places=2)
+      self.assertAlmostEqual(rec["triggered_wall"] - rec["wall"], 1.5, places=1)
+
+  def test_event_marker_wheel_combo_double_tap_and_backdate(self):
+    from opendbc.car.structs import car
+    from openpilot.sunnypilot.selfdrive.event_marker import (
+      CenterDoubleTapDetector,
+      CruiseComboDetector,
+      EventMarkObserver,
+      WHEEL_MARK_BACKDATE_S,
+      record_marked_event,
+    )
+
+    BT = car.CarState.ButtonEvent.Type
+    def _btn(btype, pressed=True):
+      return car.CarState.ButtonEvent(type=btype, pressed=pressed)
+
+    # 1. Cruise combo: Up -> Down -> Up -> Down within window triggers once, ignores releases
+    combo = CruiseComboDetector(max_step_gap_s=1.2, max_total_s=3.0, cooldown_s=3.0)
+    self.assertFalse(combo.update([_btn(BT.accelCruise, True)], 10.0))
+    self.assertFalse(combo.update([_btn(BT.accelCruise, False)], 10.1))
+    self.assertFalse(combo.update([_btn(BT.decelCruise, True)], 10.4))
+    self.assertFalse(combo.update([_btn(BT.accelCruise, True)], 10.8))
+    self.assertTrue(combo.update([_btn(BT.decelCruise, True)], 11.2))
+    # Cooldown prevents immediate re-trigger
+    self.assertFalse(combo.update([_btn(BT.accelCruise), _btn(BT.decelCruise), _btn(BT.accelCruise), _btn(BT.decelCruise)], 12.0))
+    # Leading extra 'up' still recovers into Up->Down->Up->Down after cooldown
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 15.0))
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 15.3))
+    self.assertFalse(combo.update([_btn(BT.decelCruise)], 15.6))
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 15.9))
+    self.assertTrue(combo.update([_btn(BT.decelCruise)], 16.2))
+    # Intervening cancel button or too-slow gap resets
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 20.0))
+    self.assertFalse(combo.update([_btn(BT.decelCruise)], 20.3))
+    self.assertFalse(combo.update([_btn(BT.cancel)], 20.5))
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 20.7))
+    self.assertFalse(combo.update([_btn(BT.decelCruise)], 20.9))
+    # Slow gap (>1.2 s) resets
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 25.0))
+    self.assertFalse(combo.update([_btn(BT.decelCruise)], 26.5))
+    self.assertFalse(combo.update([_btn(BT.accelCruise)], 26.8))
+    self.assertFalse(combo.update([_btn(BT.decelCruise)], 27.0))
+
+    # 2. Center double-tap detector on 456x240 content rect (x=80..536, y=0..240)
+    tap = CenterDoubleTapDetector(double_tap_window_s=0.40, max_dist_px=80.0, cooldown_s=1.5)
+    rx, ry, rw, rh = 80.0, 0.0, 456.0, 240.0
+    # Edge tap -> immediate single_tap (scroll to Home)
+    self.assertEqual(tap.on_tap(100.0, 20.0, rx, ry, rw, rh, 1.0, onroad=True), "single_tap")
+    # Offroad center tap -> immediate single_tap
+    self.assertEqual(tap.on_tap(308.0, 120.0, rx, ry, rw, rh, 2.0, onroad=False), "single_tap")
+    # Center single tap -> pending, then expires after 0.40 s into single_tap
+    self.assertEqual(tap.on_tap(308.0, 120.0, rx, ry, rw, rh, 5.0, onroad=True), "pending")
+    self.assertFalse(tap.poll_expired_single_tap(5.30, active=True))
+    self.assertTrue(tap.poll_expired_single_tap(5.45, active=True))
+    self.assertFalse(tap.poll_expired_single_tap(5.60, active=True))
+    # Center double tap -> double_tap and no pending single_tap fires
+    self.assertEqual(tap.on_tap(300.0, 115.0, rx, ry, rw, rh, 10.0, onroad=True), "pending")
+    self.assertEqual(tap.on_tap(315.0, 125.0, rx, ry, rw, rh, 10.22, onroad=True), "double_tap")
+    self.assertFalse(tap.poll_expired_single_tap(11.0, active=True))
+    # Rapid 3rd+4th tap within cooldown does not re-fire double_tap
+    self.assertEqual(tap.on_tap(300.0, 115.0, rx, ry, rw, rh, 10.5, onroad=True), "pending")
+    self.assertEqual(tap.on_tap(305.0, 118.0, rx, ry, rw, rh, 10.7, onroad=True), "consumed")
+    # Becoming inactive (swipe/offroad) cancels pending single tap
+    self.assertEqual(tap.on_tap(308.0, 120.0, rx, ry, rw, rh, 15.0, onroad=True), "pending")
+    self.assertFalse(tap.poll_expired_single_tap(15.5, active=False))
+
+    # 3. Backdated record + SHM observer notification
+    with tempfile.TemporaryDirectory() as tmp:
+      marks_file = Path(tmp) / "event_marks.jsonl"
+      shm_file = Path(tmp) / "subpilot_event_mark.json"
+      obs = EventMarkObserver(shm_path=shm_file, max_age_s=3.0)
+      self.assertIsNone(obs.poll(now_wall=1700000100.0))
+      rec = record_marked_event(
+        source="wheel",
+        note="cruise_up_down_combo",
+        backdate_s=WHEEL_MARK_BACKDATE_S,
+        marks_path=marks_file,
+        shm_path=shm_file,
+        now_wall=1700000100.0,
+      )
+      self.assertEqual(rec["source"], "wheel")
+      self.assertAlmostEqual(rec["wall"], 1700000098.0, places=2)
+      self.assertAlmostEqual(rec["triggered_wall"], 1700000100.0, places=2)
+      self.assertEqual(rec["timestamp_utc"], "2023-11-14T22:14:58Z")
+      notif = obs.poll(now_wall=1700000100.5)
+      self.assertIsNotNone(notif)
+      self.assertEqual(notif["source"], "wheel")
+      # Polling again without a new mark returns None
+      self.assertIsNone(obs.poll(now_wall=1700000100.6))
 
   def test_strict_speed_zone_controller_and_release(self):
     zones = parse_strict_speed_zones({

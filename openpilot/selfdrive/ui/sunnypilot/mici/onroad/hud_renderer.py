@@ -24,6 +24,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode 
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.sign_detector import read_camera_speed_limit
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import camera_speed_limit_overrides_map
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.strict_zones import read_strict_zone_state
+from openpilot.sunnypilot.selfdrive.event_marker import EventMarkObserver
 from openpilot.sunnypilot.selfdrive.ui.speed_notes import Slowdown, Why
 from openpilot.sunnypilot.system.user_defaults import (
   CAMERA_SPEED_LIMIT_DETECTOR_KEY,
@@ -134,6 +135,8 @@ class HudRendererSP(HudRenderer):
     self._live_long_active_mode: str = "alpha"
     self._live_long_requested_mode: str = "alpha"
     self._live_pill_rect: rl.Rectangle | None = None
+    self._event_mark_observer = EventMarkObserver()
+    self._event_mark_until: float = 0.0
 
   def _update_state(self) -> None:
     super()._update_state()
@@ -248,6 +251,9 @@ class HudRendererSP(HudRenderer):
       self._es_guard_active = int(round(ui_state.sm["carOutput"].actuatorsOutput.speed)) == 1
     else:
       self._es_guard_active = False
+
+    if self._event_mark_observer.poll() is not None:
+      self._event_mark_until = rl.get_time() + 2.0
 
     # Update "why did car slow down" note (SCC-V / SCC-M curve slowdown or SLA lower limit)
     alpha_owning_long = ui_state.has_longitudinal_control and (
@@ -613,6 +619,25 @@ class HudRendererSP(HudRenderer):
     rl.draw_rectangle_rounded_lines_ex(pill, LIVE_PILL_ROUNDNESS, 8, 2.5 if pending else 2.0, border)
     _draw_text_centered(self._font_bold, display_label, LIVE_PILL_FONT_SIZE, x + LIVE_PILL_W / 2, y + LIVE_PILL_H / 2, txt_color)
 
+  def _draw_event_marked_toast(self, rect: rl.Rectangle) -> None:
+    if not self._can_draw_top_icons:
+      return
+    rem = self._event_mark_until - rl.get_time()
+    if rem <= 0.0:
+      return
+    alpha = min(1.0, rem / 0.4)
+    label = "EVENT MARKED"
+    font_size = 18
+    text_sz = measure_text_cached(self._font_bold, label, font_size)
+    pill_w = text_sz.x + 24
+    pill_h = 30
+    x = rect.x + (rect.width - pill_w) / 2
+    y = rect.y + 10
+    pill = rl.Rectangle(x, y, pill_w, pill_h)
+    rl.draw_rectangle_rounded(pill, 0.45, 8, rl.Color(20, 24, 30, int(225 * alpha)))
+    rl.draw_rectangle_rounded_lines_ex(pill, 0.45, 8, 2.0, rl.Color(*NAV_FORK_CYAN, int(245 * alpha)))
+    _draw_text_centered(self._font_bold, label, font_size, x + pill_w / 2, y + pill_h / 2, rl.Color(255, 255, 255, int(255 * alpha)))
+
   def _render(self, rect: rl.Rectangle) -> None:
     torque_rect = rl.Rectangle(rect.x, rect.y, rect.width, max(0.0, rect.height - TORQUE_BAR_BOTTOM_PAD))
     self._torque_bar.render(torque_rect)
@@ -624,4 +649,5 @@ class HudRendererSP(HudRenderer):
     self._draw_bottom_banner(rect, slowdown_x)
     self._draw_torque_uncalibrated_icon(rect)
     self._draw_es_guard_badge(rect)
+    self._draw_event_marked_toast(rect)
     self._draw_live_long_pill(rect)

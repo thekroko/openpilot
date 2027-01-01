@@ -14,6 +14,7 @@ Zero third-party dependencies (stdlib RFC 6455 WebSocket + HTTP + UDP discovery 
 from __future__ import annotations
 
 import base64
+from collections import deque
 import hashlib
 import json
 import math
@@ -36,6 +37,12 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
+from openpilot.sunnypilot.selfdrive.event_marker import (
+  DEFAULT_MARK_BACKDATE_S,
+  EVENT_MARK_SHM_PATH,
+  EVENT_MARKS_PATH,
+  record_marked_event,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.nav_assist import (
   compute_nav_fork_desire,
   compute_nav_slowdown_cap,
@@ -292,8 +299,6 @@ def _ws_decode_frame(buf: bytearray) -> tuple[int, bytes] | None:
 
 
 _LAST_LOGGED_NAV: tuple[bool, str, str] | None = None
-EVENT_MARKS_PATH = Path("/data/event_marks.jsonl") if os.name != "nt" else Path.home() / ".comma" / "event_marks.jsonl"
-
 _MISSING_SIGNS_CACHE_MTIME: float | None = None
 _MISSING_SIGNS_CACHE_TOTAL: int = 0
 _MISSING_SIGNS_CACHE_RECENT: list[dict[str, Any]] = []
@@ -410,49 +415,30 @@ def handle_client_command(raw_text: str, params=None, snapshot_ref: dict[str, An
     return None
   msg_type = str(msg.get("type", "")).strip()
   if msg_type == "mark_event":
-    now_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    route = ""
-    if params is not None:
-      try:
-        route = str(params.get("CurrentRoute") or "")
-      except Exception:
-        route = ""
-    raw_snap = snapshot_ref() if callable(snapshot_ref) else snapshot_ref
-    snap = dict(raw_snap) if isinstance(raw_snap, dict) else {}
-    car_s = snap.get("car", {}) if isinstance(snap.get("car"), dict) else {}
-    com_s = snap.get("comma", {}) if isinstance(snap.get("comma"), dict) else {}
-    rec = {
-      "timestamp_utc": now_utc,
-      "wall": round(time.time(), 2),
-      "route": route,
-      "source": str(msg.get("source", "aa"))[:16],
-      "note": str(msg.get("note", "driver_mark"))[:80],
-      "road": com_s.get("road", ""),
-      "lat": snap.get("lat", 0.0),
-      "lon": snap.get("lon", 0.0),
-      "v_mph": car_s.get("v_mph", 0.0),
-      "v_cruise": com_s.get("v_cruise", 0.0),
-      "v_target": com_s.get("v_target", 0.0),
-      "long_mode": com_s.get("long_mode", ""),
-      "speed_limiter": com_s.get("limiter", ""),
-      "speed_limit": com_s.get("speed_limit", 0),
-      "sl_src": com_s.get("sl_src", "none"),
-      "op_thr": com_s.get("op_thr", 1818),
-      "op_brk": com_s.get("op_brk", 0),
-      "es_brk": com_s.get("es_brk", 0),
-      "act_lat": com_s.get("act_lat", 0.0),
-      "bf_trust": com_s.get("bf_trust", 0.0),
-      "nav_maneuver": com_s.get("nav_maneuver", "none"),
-      "nav_dist_m": com_s.get("nav_dist_m", 0.0),
-    }
     try:
-      marks_path.parent.mkdir(parents=True, exist_ok=True)
-      with marks_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
-    except OSError:
-      pass
-    cloudlog.info(
-      f"telemetryd: EVENT MARKED route={route!r} road={rec['road']!r} v={rec['v_mph']}mph mode={rec['long_mode']} lim={rec['speed_limiter']}"
+      backdate_s = max(0.0, min(10.0, float(msg.get("backdate_s", DEFAULT_MARK_BACKDATE_S))))
+    except (TypeError, ValueError):
+      backdate_s = DEFAULT_MARK_BACKDATE_S
+    now_wall = time.time()
+    target_wall = now_wall - backdate_s
+    if callable(snapshot_ref):
+      try:
+        raw_snap = snapshot_ref(target_wall)
+      except TypeError:
+        raw_snap = snapshot_ref()
+    else:
+      raw_snap = snapshot_ref
+    snap = dict(raw_snap) if isinstance(raw_snap, dict) else {}
+    shm_target = EVENT_MARK_SHM_PATH if marks_path == EVENT_MARKS_PATH else None
+    record_marked_event(
+      source=str(msg.get("source", "aa")),
+      note=str(msg.get("note", "driver_mark")),
+      backdate_s=backdate_s,
+      params=params,
+      snapshot=snap,
+      marks_path=marks_path,
+      shm_path=shm_target,
+      now_wall=now_wall,
     )
     return "mark_event"
   if msg_type == "nav_maneuver":
@@ -780,8 +766,12 @@ def main() -> None:
 
   snapshot_lock = threading.Lock()
   latest_snapshot: dict[str, Any] = {}
-  def _get_latest_snapshot() -> dict[str, Any]:
+  snapshot_history: deque[tuple[float, dict[str, Any]]] = deque(maxlen=50)  # ~5 s at 10 Hz for backdated marks
+  def _get_latest_snapshot(target_wall: float | None = None) -> dict[str, Any]:
     with snapshot_lock:
+      if target_wall is not None and snapshot_history:
+        _, best_snap = min(snapshot_history, key=lambda item: abs(item[0] - target_wall))
+        return best_snap
       return latest_snapshot
 
   hub = TelemetryHub(WS_PORT, on_message=lambda text: handle_client_command(text, params=params, snapshot_ref=_get_latest_snapshot))
@@ -1113,6 +1103,7 @@ def main() -> None:
           snap_for_marks["lon"] = round(gps_lon, 6)
         with snapshot_lock:
           latest_snapshot = snap_for_marks
+          snapshot_history.append((time.time(), snap_for_marks))
         hub.publish(snapshot)
 
       elapsed = time.monotonic() - t0

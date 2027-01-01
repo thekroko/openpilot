@@ -16,6 +16,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system import micd
 from openpilot.common.hardware import HARDWARE
 
+from openpilot.sunnypilot.selfdrive.event_marker import EventMarkObserver
 from openpilot.sunnypilot.selfdrive.ui.quiet_mode import QuietMode
 
 SAMPLE_RATE = 48000
@@ -98,6 +99,7 @@ class Soundd(QuietMode):
     self._es_guard_last_chime = 0.0
     self._live_long_switch_enabled = False
     self._live_long_mode_prev: int | None = None
+    self._event_mark_observer = EventMarkObserver()
     self._refresh_es_brake_guard()
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
@@ -210,7 +212,13 @@ class Soundd(QuietMode):
           live_mode_chime = True
         self._live_long_mode_prev = live_mode
 
-    extra_alert = AudibleAlertSP.promptSingleHigh if es_guard_chime else (AudibleAlert.prompt if live_mode_chime else AudibleAlert.none)
+    event_mark_chime = self._event_mark_observer.poll() is not None
+    if es_guard_chime:
+      extra_alert = AudibleAlertSP.promptSingleHigh
+    elif live_mode_chime or event_mark_chime:
+      extra_alert = AudibleAlert.prompt
+    else:
+      extra_alert = AudibleAlert.none
 
     if sm.updated['selfdriveState']:
       new_alert = sm['selfdriveState'].alertSound.raw
