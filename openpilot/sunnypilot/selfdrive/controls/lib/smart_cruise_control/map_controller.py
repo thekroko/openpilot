@@ -28,7 +28,7 @@ TARGET_OFFSET = 1.0  # seconds - This controls how soon before the curve you rea
                      # done to keep the distance calculations consistent but results in the offset actually being less
                      # time than specified depending on how much of a speed differential there is between v_ego and the
                      # target velocity.
-MAP_CURVE_SPEED_SCALE = 1.35  # lift conservative highway mapd speeds (~1.2-1.5 m/s^2 raw -> ~2.2-2.7 m/s^2)
+MAP_CURVE_SPEED_SCALE = 1.27  # lift conservative highway mapd speeds (~1.2-1.5 m/s^2 raw -> ~2.0-2.5 m/s^2)
 MAP_CURVE_SPEED_SCALE_LOW = 1.00  # preserve raw mapd speeds (~2.1-2.5 m/s^2) on tight mountain curves/hairpins
 MAP_CURVE_SPEED_SCALE_BP = (12.0, 15.0)  # m/s raw mapd speed (~27..33.5 mph)
 CURVE_HOLD_MARGIN = 1.5  # m/s (~3.4 mph) hysteresis so slight undershoot holds speed through the apex

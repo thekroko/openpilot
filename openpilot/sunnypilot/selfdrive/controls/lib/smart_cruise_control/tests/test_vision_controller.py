@@ -167,7 +167,7 @@ class TestSmartCruiseControlVision(OpenpilotTestCase):
       # Make enough "high" samples so p97 is driven by the persistent trend, not a single outlier.
       high_count = max(2, int(np.ceil(n * 0.03)) + 1)
       pred_lat_accels = np.full(n, np.float32(1.0), dtype=np.float32)
-      pred_lat_accels[-high_count:] = np.float32(2.0)
+      pred_lat_accels[-high_count:] = np.float32(th + 0.3)
       pred_lat_accels[-1] = np.float32(8.0)  # keep one big outlier too
 
     else:

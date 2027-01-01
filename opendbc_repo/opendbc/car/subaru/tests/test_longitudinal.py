@@ -243,7 +243,7 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertEqual(vl_brk["ES_DashStatus"]["Brake_Lights"], 1)
     self.assertEqual(vl_brk["ES_Status"]["Cruise_Hold"], 0)
 
-    # Full emergency braking maps to calibrated 680 BP (-3.5 m/s^2) and hits ASCENT_BRAKE_MAX (780) at -4.2 m/s^2
+    # Full emergency braking maps to calibrated 640 BP (-3.5 m/s^2) and hits ASCENT_BRAKE_MAX (780) at -4.2 m/s^2
     vl_max_brk = self._step_long(_make_cc(long_active=True, accel=-3.5), _make_cs(v_ego=20.0))
     self.assertEqual(vl_max_brk["ES_Brake"]["Brake_Pressure"], CarControllerParams.ASCENT_BRAKE_V[0])
     vl_ceil_brk = self._step_long(_make_cc(long_active=True, accel=-4.2), _make_cs(v_ego=20.0))
@@ -413,11 +413,11 @@ class TestSubaruAscentLongitudinal(unittest.TestCase):
     self.assertGreater(vl_up_trim["ES_Distance"]["Cruise_Throttle"], CarControllerParams.THROTTLE_INACTIVE)
 
     # Firm uphill braking approach (accel=-1.5 in pid on +8% hill) applies 0.5x uphill grade credit:
-    # crisp hydraulic bite (>200 BP) without double-counting full hill gravity (so less than flat 310 BP)
+    # crisp hydraulic bite (>160 BP) without double-counting full hill gravity (so less than flat 265 BP)
     vl_brk_flat = _run_grade(0.0, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
     vl_brk_up = _run_grade(0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
     vl_brk_down = _run_grade(-0.08, accel=-1.5, long_state=LongCtrlState.pid, v_ego=12.0)
-    self.assertGreater(vl_brk_up["ES_Brake"]["Brake_Pressure"], 200)
+    self.assertGreater(vl_brk_up["ES_Brake"]["Brake_Pressure"], 160)
     self.assertLess(vl_brk_up["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
     self.assertGreater(vl_brk_down["ES_Brake"]["Brake_Pressure"], vl_brk_flat["ES_Brake"]["Brake_Pressure"])
 

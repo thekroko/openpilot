@@ -154,11 +154,11 @@ Measured from live **2020 Subaru Ascent (2.4L turbo FA24, ~4,500 lb, CVT, Global
   - At `≥ 15 m/s` (34 mph): **`-0.25 m/s²`** natural engine/aero decel before hydraulic braking is needed.
 - **Piecewise hydraulic brake curve (grade-compensated, `~175–190 BP per m/s²` net decel):**
   - `eb_accel` (`-0.05..-0.25 m/s²`) → **`0 BP`**
-  - **`-1.5 m/s²`** → **`310 BP`** *(linear `780 BP` over-braked medium stops; piecewise knee at `310 BP` gives crisp stop-sign bite)*
-  - **`-3.5 m/s²`** → **`680 BP`** *(calibrated from 3-route 2020 Ascent `Brake_Pressure` vs. `aNet` physics where `580–600 BP` tops out near `-2.95 m/s²`)*
+  - **`-1.5 m/s²`** → **`265 BP`** *(softened from `310 BP` after US-4 lead-braking logs showed `-0.8–0.9 m/s²` overshoot around `400 BP`)*
+  - **`-3.5 m/s²`** → **`640 BP`** *(calibrated from Ascent `Brake_Pressure` vs. `aNet` physics)*
   - **`-4.2 m/s²`** (steep downhill / emergency floor) → **`780 BP`** (`ASCENT_BRAKE_MAX`, safely below Panda's `800` cap)
 - **Stopping & standstill hold (`LongCtrlState.stopping`):**
-  - Forces `Cruise_Throttle = 808`, `Cruise_RPM = 600`, removes coasting deadzone (`0.0 → 0 BP`, `-1.5 → 310 BP`, `-3.5 → 680 BP`, `-4.2 → 780 BP`).
+  - Forces `Cruise_Throttle = 808`, `Cruise_RPM = 600`, removes coasting deadzone (`0.0 → 0 BP`, `-1.5 → 265 BP`, `-3.5 → 640 BP`, `-4.2 → 780 BP`).
   - Applies downhill grade feedforward (`min(accel, accel + accel_grade)`) while never letting uphill pitch reduce stopping brake.
   - At `standstill`: enforces `Brake_Pressure ≥ 260` and sets `ES_Status.Cruise_Hold = 1`.
 
