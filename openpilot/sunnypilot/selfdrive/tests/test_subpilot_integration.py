@@ -883,7 +883,13 @@ class TestSubpilotIntegration(unittest.TestCase):
       SmartCruiseControlMap,
       smooth_map_velocities,
     )
-    self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.35, places=2)
+    from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import (
+      _A_LAT_REG_MAX,
+      _ENTERING_PRED_LAT_ACC_TH,
+    )
+    self.assertAlmostEqual(MAP_CURVE_SPEED_SCALE, 1.27, places=2)
+    self.assertAlmostEqual(_ENTERING_PRED_LAT_ACC_TH, 2.3, places=2)
+    self.assertAlmostEqual(_A_LAT_REG_MAX, 2.85, places=2)
     self.assertAlmostEqual(MAX_LATERAL_ACCEL_NO_ROLL, 3.3, places=2)
     # Banked downhill left hairpin (roll=+0.03 rad -> +0.294 m/s^2 roll comp) allows -3.006 m/s^2 instead of -2.706
     v_hp = 9.5  # ~21.3 mph
