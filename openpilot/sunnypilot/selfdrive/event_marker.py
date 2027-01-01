@@ -22,8 +22,9 @@ DEFAULT_MARK_BACKDATE_S = 1.5
 WHEEL_MARK_BACKDATE_S = 2.0
 SCREEN_MARK_BACKDATE_S = 1.5
 
-_UP_BUTTONS = frozenset((ButtonType.accelCruise, ButtonType.resumeCruise))
-_DOWN_BUTTONS = frozenset((ButtonType.decelCruise, ButtonType.setCruise))
+# Use tuples (not sets): capnp _DynamicEnum compares == to int enum constants but hashes differently
+_UP_BUTTONS = (ButtonType.accelCruise, ButtonType.resumeCruise)
+_DOWN_BUTTONS = (ButtonType.decelCruise, ButtonType.setCruise)
 _COMBO_SEQUENCE = ("up", "down", "up", "down")
 
 # Center zone of onroad content_rect for double-tap (well clear of left sidebar, speed limit, ALPHA/ACC pill, right bookmark swipe)
